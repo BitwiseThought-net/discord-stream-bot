@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import importlib.util
 import select
+import threading
+import time
 import uuid
 from typing import Optional
 from datetime import datetime, timedelta
@@ -505,6 +507,78 @@ def ensure_source_dependencies_installed(modules=None):
 # =========================================================================
 # 4. BROADCAST CORE PIPELINE HANDLERS
 # =========================================================================
+class FifoPCMReader:
+    """File-like FIFO reader whose read() and close() can never block for long.
+
+    Why this exists: the previous implementation was a plain
+    ``open(FIFO_PIPE, "rb")`` (a BufferedReader). discord.py's AudioPlayer
+    thread calls ``.read(3840)`` on it every 20ms, and a BufferedReader holds
+    an internal lock for the whole duration of a read. If the capture pipeline
+    has been killed (``/radio stop``, ``/radio restart``, a source swap, or a
+    crashed rtl_fm/ffmpeg), the FIFO is empty but never hits EOF (because
+    PIPE_WRITE_HANDLE is a permanent writer), so that read blocks forever
+    *holding the lock*. Calling ``.close()`` from the asyncio event-loop thread
+    then needs that same lock and deadlocks the loop -- which is exactly the
+    "voice heartbeat blocked for more than N seconds" traceback ending in
+    close_fifo_reader().
+
+    This class opens the FIFO O_NONBLOCK and waits in short select() slices,
+    re-checking a closed flag each time, so:
+      * read() always returns within ~POLL_INTERVAL of close() being called, and
+      * close() only has to wait that long (and normally doesn't wait at all).
+    On underrun (no data yet) read() returns zero-filled silence instead of a
+    short read, because PCMAudio treats any short read as end-of-stream.
+    """
+    POLL_INTERVAL = 0.02
+
+    def __init__(self, path: str):
+        self._fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        self._closed = False
+        self._lock = threading.Lock()  # guards the fd against close-during-read
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            n = 3840  # one 20ms s16le/48kHz/stereo frame
+        buf = bytearray()
+        deadline = time.monotonic() + self.POLL_INTERVAL
+        while len(buf) < n and not self._closed:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            with self._lock:
+                if self._closed:
+                    break
+                try:
+                    ready, _, _ = select.select([self._fd], [], [], min(remaining, self.POLL_INTERVAL))
+                    if not ready:
+                        continue
+                    chunk = os.read(self._fd, n - len(buf))
+                except (BlockingIOError, InterruptedError):
+                    continue
+                except OSError:
+                    break
+            if chunk:
+                buf.extend(chunk)
+        if self._closed and not buf:
+            return b""  # real end-of-stream: tells PCMAudio/AudioPlayer to stop
+        if len(buf) < n:
+            buf.extend(b"\x00" * (n - len(buf)))  # underrun -> silence, keeps the player alive
+        return bytes(buf)
+
+    def close(self) -> None:
+        self._closed = True
+        with self._lock:  # waits at most one POLL_INTERVAL for an in-flight read
+            if self._fd is not None:
+                try:
+                    os.close(self._fd)
+                except OSError:
+                    pass
+                self._fd = None
+
 def close_fifo_reader():
     """Explicitly, synchronously closes the current FIFO read handle (if any).
 
@@ -726,7 +800,7 @@ async def execute_stream_pipeline(interaction: discord.Interaction, channel: dis
             # be attached to the FIFO at once, and POSIX doesn't guarantee
             # which reader gets which bytes when more than one is attached.
             close_fifo_reader()
-            fifo_reader = open(FIFO_PIPE, "rb")
+            fifo_reader = FifoPCMReader(FIFO_PIPE)
             bot.fifo_reader = fifo_reader
             audio_stream = discord.PCMAudio(fifo_reader)
             transformer = discord.PCMVolumeTransformer(audio_stream, volume=CURRENT_VOLUME_LEVEL)
@@ -761,7 +835,10 @@ async def stop(interaction: discord.Interaction):
     # See memory/02-blocking-subprocess-calls-in-event-loop.md -- this can
     # block for up to ~2s tearing down processes; run it off the event loop.
     await asyncio.to_thread(stop_active_hardware_process)
-    close_fifo_reader()
+    if vc.is_playing() or vc.is_paused():
+        vc.stop()
+    # Belt and braces: never let a close touch the event loop thread.
+    await asyncio.to_thread(close_fifo_reader)
     clear_stream_state()
 
     await vc.disconnect()
