@@ -514,7 +514,7 @@ class FifoPCMReader:
     ``open(FIFO_PIPE, "rb")`` (a BufferedReader). discord.py's AudioPlayer
     thread calls ``.read(3840)`` on it every 20ms, and a BufferedReader holds
     an internal lock for the whole duration of a read. If the capture pipeline
-    has been killed (``/radio stop``, ``/radio restart``, a source swap, or a
+    has been killed (``/radio off``, ``/radio restart``, a source swap, or a
     crashed rtl_fm/ffmpeg), the FIFO is empty but never hits EOF (because
     PIPE_WRITE_HANDLE is a permanent writer), so that read blocks forever
     *holding the lock*. Calling ``.close()`` from the asyncio event-loop thread
@@ -812,7 +812,7 @@ async def execute_stream_pipeline(interaction: discord.Interaction, channel: dis
     except Exception as e:
         await interaction.followup.send(f"❌ Failed initializing device link pipeline: {e}")
 
-@radio_group.command(name="start", description="Initialize the active hardware pipeline stream loop")
+@radio_group.command(name="on", description="Initialize the active hardware pipeline stream loop")
 async def start(interaction: discord.Interaction):
     if not interaction.user.voice or not interaction.user.voice.channel:
         await interaction.response.send_message("You must be in a voice channel to start streaming!", ephemeral=True)
@@ -820,7 +820,7 @@ async def start(interaction: discord.Interaction):
 
     await interaction.response.defer(ephemeral=True)
     await execute_stream_pipeline(interaction, interaction.user.voice.channel)
-@radio_group.command(name="stop", description="Terminate audio capture channels and disconnect voice maps")
+@radio_group.command(name="off", description="Terminate audio capture channels and disconnect voice maps")
 async def stop(interaction: discord.Interaction):
     vc = interaction.guild.voice_client
     if not vc:
@@ -848,7 +848,7 @@ async def stop(interaction: discord.Interaction):
 async def restart(interaction: discord.Interaction):
     vc = interaction.guild.voice_client
     if not vc or not vc.is_connected():
-        await interaction.response.send_message("I'm not currently connected to a voice channel. Use `/radio start` instead.", ephemeral=True)
+        await interaction.response.send_message("I'm not currently connected to a voice channel. Use `/radio on` instead.", ephemeral=True)
         return
 
     await interaction.response.defer(ephemeral=True)
@@ -1441,7 +1441,7 @@ async def execute_channel_scan(interaction: discord.Interaction, scan_range, sca
         response += "\n*Run `/radio channel <frequency>` to tune to one of these.*\n"
 
     if was_streaming:
-        response += "⚠️ *The pipeline that was running before this scan is now stopped. Use `/radio restart` or `/radio start` to resume it.*"
+        response += "⚠️ *The pipeline that was running before this scan is now stopped. Use `/radio restart` or `/radio on` to resume it.*"
 
     # Discord caps messages at 2000 characters; split long catalogs across multiple sends.
     for chunk_start in range(0, len(response), 1900):

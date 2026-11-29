@@ -400,7 +400,7 @@ class TestExecuteStreamPipelineFull:
 
 
 # ======================================================================
-# /radio start, stop, restart, volume
+# /radio on, off, restart, volume
 # ======================================================================
 
 class TestStartCommand:
@@ -462,7 +462,7 @@ class TestRestartCommand:
         interaction = make_interaction(voice_client=None)
         run(bot.restart.callback(interaction))
         interaction.response.send_message.assert_called_once()
-        assert "Use `/radio start`" in str(interaction.response.send_message.call_args)
+        assert "Use `/radio on`" in str(interaction.response.send_message.call_args)
 
     def test_not_connected_is_connected_false(self):
         fake_vc = MagicMock()
