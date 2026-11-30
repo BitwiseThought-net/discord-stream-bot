@@ -117,3 +117,21 @@ DAVE_STUCK_SECONDS (15)", logs ERROR and tries `reinit_dave_session()` once.
 Open / next: run with LOG_LEVEL=DEBUG and look for "MLS ... processed",
 "Set MLS external sender", `_recover_from_invalid_commit`; try pinning davey
 (0.1.7 etc.) or discord.py (2.7.0) in Dockerfile; test clean (re)connect.
+
+---
+
+## UPDATE 3 - DEBUG logs from host: handshake LOOKS successful but ready stays False
+LOG_LEVEL=DEBUG showed a clean sequence: op4 (dave_protocol_version 1) ->
+"Set MLS external sender" -> "MLS welcome processed for transition id N" ->
+transition executed. No invalid-commit/exception. Yet discord.py's
+`can_encrypt` (= protocol!=0 and dave_session.ready) was still False 15s
+later, so raw packets go out unencrypted. No proposals line seen (server
+sent a Welcome directly). Unexplained: why davey `ready` stays False after a
+successful process_welcome (davey 0.2.0, aarch64, discord.py 2.7.1).
+Changed: auto `reinit_dave_session()` is now OPT-IN (DAVE_AUTO_REINIT=1)
+since it may discard a valid session; `/radio diag` and the watchdog now
+dump davey internals (status, ready, can_encrypt, epoch, user_ids,
+own_leaf_index, encryption stats, pending transitions).
+Next: run `/radio diag` right after a fresh `/radio on`; compare
+davey 0.1.7 vs 0.2.0 (pin in Dockerfile); check if other members are in the
+channel (user_ids) - a lone bot may never get an active group.
