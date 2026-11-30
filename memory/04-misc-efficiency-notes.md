@@ -80,3 +80,7 @@ goal (see README's opening line) if applied without a real symptom to fix.
   worth revisiting if a specific host reports high CPU from the bot
   process itself (not from the capture pipeline's own tools) while
   streaming.
+
+
+## UPDATE (session 2)
+Dockerfile `PYTHONTONTWRITEBYTECODE` typo FIXED (now `PYTHONDONTWRITEBYTECODE`).

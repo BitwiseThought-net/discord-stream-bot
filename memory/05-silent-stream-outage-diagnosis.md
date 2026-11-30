@@ -1,0 +1,80 @@
+---
+status: PARTIAL (diagnostics + watchdog shipped; root cause on the live host NOT yet confirmed)
+reported: "bot no longer streams to the Discord channel; container logs show no errors"
+verified_against: bot.py (this checkout), tests/ (267 passing)
+---
+
+# 5. Bot stopped streaming, no errors in logs
+
+## Important: memory was out of sync with code
+Files 01/STATUS describe `open(FIFO_PIPE, "rb")` + `discord.PCMAudio`. The
+checkout actually contains a custom `FifoPCMReader` class (O_NONBLOCK +
+select, 20ms poll, **zero-pads on underrun**, returns b"" only after
+close()). Someone changed this after file 01 was written and it was not
+logged. `FifoPCMReader.read` had NO test coverage (coverage lines 544-570).
+Do not trust file 01's "BufferedReader blocks until n bytes" reasoning any
+more - it no longer describes the code.
+
+## What was checked (no live Discord/RTL-SDR available in this sandbox)
+- 262 existing tests passed before changes.
+- `FifoPCMReader` + `discord.PCMAudio` against a real FIFO fed by an ffmpeg
+  tone, paced at 20ms/frame: 250 frames, only startup frames silent, no
+  b"" returns. Reader logic itself is sound.
+- discord.py 2.7.1 / davey 0.2.0 / PyNaCl 1.6.2 install fine here.
+
+## Why the failure was invisible (the real design flaw)
+1. Capture pipeline stderr/stdout were `subprocess.DEVNULL`. A dead
+   rtl_fm/sox/ffmpeg stage printed nothing anywhere.
+2. `FifoPCMReader` pads an empty FIFO with silence, so the voice player
+   keeps "playing" silence forever. `vc.is_playing()` stays True. Nothing
+   ever errors.
+3. Nothing monitored the `Popen` handle; a pipeline exit was never noticed.
+4. `vc.play()` had no `after=` callback, so a player-thread end was silent.
+
+## Ranked hypotheses for the actual outage (check in this order)
+1. Capture pipeline dead/failing (device busy, rtl_fm cannot claim dongle,
+   sox/ffmpeg arg error, USB passthrough lost). Now visible in
+   `/data/capture.log` and in docker logs via watchdog.
+2. Voice link broken after Discord/network event (DAVE/E2EE, 4006/4017 close
+   codes). Dockerfile installs UNPINNED `discord.py PyNaCl davey`; a rebuild
+   (`build.sh` uses `--no-cache`) can pull a newer discord.py. Check
+   `pip list` inside the container and discord's own log lines.
+3. Recovery gave up: `on_ready` recovery failure calls
+   `clear_stream_state()` (sets is_active False), so it never retries after
+   one failed boot-time resume. `on_ready` also re-fires on gateway
+   re-identify and re-spawns the pipeline each time.
+4. Sox merge from file 03 (`remix 1 1`) never ran against real hardware;
+   still the standing unverified item.
+
+## Changes made (bot.py)
+- `CAPTURE_LOG_FILE` (default `$DATA_DIR/capture.log`): pipeline stderr is
+  appended there, preceded by a `--- <ts> spawn <type>: <cmd>` header.
+- `log = logging.getLogger("streambot")`; `bot.run()` already installs a root
+  handler so these show in `docker compose logs`.
+- `FifoPCMReader`: tracks `underrun_frames`; logs one WARNING after
+  `UNDERRUN_WARN_SECONDS` (default 5) of pure silence, INFO on resume.
+- `pipeline_watchdog()` (started in `setup_hook`): every `WATCHDOG_INTERVAL`
+  (5s) checks `hardware_process.poll()`. If it died while
+  `bot.expected_pipeline_running`, logs exit code + capture-log tail and
+  respawns `bot.last_active_source`, up to `WATCHDOG_MAX_RESTARTS` (5). Also
+  logs ERROR when a voice client is connected but not playing.
+- `vc.play(..., after=_on_playback_end)` logs error/non-error end.
+- `stop_active_hardware_process()` clears `expected_pipeline_running` so
+  deliberate stops (`/radio off`, scan, sleep) are not "recovered".
+- Dockerfile: fixed `PYTHONTONTWRITEBYTECODE` typo (file 04 item).
+- New `tests/test_diagnostics.py` (5 tests, incl. first coverage of
+  `FifoPCMReader`). Suite: 267 passing, 95.6% coverage.
+
+## Next steps for whoever picks this up (needs the live host)
+1. `docker compose logs --tail 200 discord-bot` and `docker compose exec
+   discord-bot tail -n 50 /data/capture.log` - the answer should now be there.
+2. `docker compose exec discord-bot pip list | grep -i -E "discord|nacl|davey"`;
+   consider pinning versions in the Dockerfile.
+3. Make `on_ready` recovery retry (with backoff) instead of wiping state on
+   first failure; guard against re-running recovery when already connected.
+4. Consider reattaching playback automatically when the watchdog sees a
+   connected-but-not-playing voice client (needs a non-interaction entry
+   point into `execute_stream_pipeline`).
+5. Add `CAPTURE_LOG_FILE`, `WATCHDOG_INTERVAL`, `WATCHDOG_MAX_RESTARTS`,
+   `UNDERRUN_WARN_SECONDS` to `.env.example`/README (not done yet).
+6. capture.log grows unbounded (append only); add rotation if it matters.

@@ -11,6 +11,7 @@ import select
 import threading
 import time
 import uuid
+import logging
 from typing import Optional
 from datetime import datetime, timedelta
 import discord
@@ -112,6 +113,12 @@ DEFAULT_PACKAGE_ALLOWLIST = [
     "ffmpeg", "alsa-utils", "usbutils", "sox", "libsox-fmt-all", "rtl-sdr", "librtlsdr-dev"
 ]
 
+CAPTURE_LOG_FILE = os.getenv('CAPTURE_LOG_FILE', os.path.join(DATA_DIR, 'capture.log'))  # stderr of the capture pipeline
+WATCHDOG_INTERVAL = float(os.getenv('WATCHDOG_INTERVAL', '5'))          # seconds between pipeline/voice health checks
+WATCHDOG_MAX_RESTARTS = int(os.getenv('WATCHDOG_MAX_RESTARTS', '5'))    # consecutive auto-restarts before giving up
+UNDERRUN_WARN_SECONDS = float(os.getenv('UNDERRUN_WARN_SECONDS', '5'))  # log if the FIFO yields only silence this long
+log = logging.getLogger("streambot")
+
 CURRENT_TUNED_CHANNEL = "94.9M"
 CURRENT_VOLUME_LEVEL = 1.0          # Global persistent tracking memory register for volume level
 
@@ -147,11 +154,16 @@ class StreamBotClient(discord.Client):
         self.hardware_process = None
         self.sox_process = None
         self.ffmpeg_process = None
+        self.expected_pipeline_running = False  # True while a capture pipeline SHOULD be alive (watchdog)
+        self.watchdog_task = None
+        self.last_active_source = None
+        self.watchdog_restarts = 0
         self.fifo_reader = None  # currently-open read handle on FIFO_PIPE, see close_fifo_reader()
 
     async def setup_hook(self):
         self.tree.add_command(radio_group)
         await self.tree.sync()
+        self.watchdog_task = asyncio.create_task(pipeline_watchdog())
 
 bot = StreamBotClient()
 radio_group = app_commands.Group(name=COMMAND_NAME, description="Audio hardware and SDR streaming matrix controls")
@@ -535,6 +547,8 @@ class FifoPCMReader:
         self._fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         self._closed = False
         self._lock = threading.Lock()  # guards the fd against close-during-read
+        self.underrun_frames = 0       # consecutive frames that were 100% padding (no real data)
+        self.underrun_warned = False
 
     @property
     def closed(self) -> bool:
@@ -565,6 +579,18 @@ class FifoPCMReader:
                 buf.extend(chunk)
         if self._closed and not buf:
             return b""  # real end-of-stream: tells PCMAudio/AudioPlayer to stop
+        if not buf:
+            self.underrun_frames += 1
+            if (not self.underrun_warned
+                    and self.underrun_frames * 0.02 >= UNDERRUN_WARN_SECONDS):
+                self.underrun_warned = True
+                log.warning("FIFO has produced only silence for %.0fs - the capture pipeline "
+                            "is not writing audio (see %s)", UNDERRUN_WARN_SECONDS, CAPTURE_LOG_FILE)
+        else:
+            if self.underrun_warned:
+                log.info("FIFO audio resumed after underrun")
+            self.underrun_frames = 0
+            self.underrun_warned = False
         if len(buf) < n:
             buf.extend(b"\x00" * (n - len(buf)))  # underrun -> silence, keeps the player alive
         return bytes(buf)
@@ -625,6 +651,7 @@ def stop_active_hardware_process():
     group (start_new_session=True). Here we signal the whole group with
     os.killpg(), which reaches the shell AND every child it forked.
     """
+    bot.expected_pipeline_running = False  # deliberate stop: watchdog must not "recover" it
     for proc_attr in ['ffmpeg_process', 'sox_process', 'hardware_process']:
         proc = getattr(bot, proc_attr)
         if proc is not None:
@@ -658,6 +685,7 @@ def spawn_hardware_capture_stream(active_source):
     """
     global CURRENT_TUNED_CHANNEL
     s_type = active_source["type"]
+    bot.last_active_source = active_source
 
     stop_active_hardware_process()
 
@@ -678,13 +706,66 @@ def spawn_hardware_capture_stream(active_source):
     if not compiled_pipeline:
         compiled_pipeline = _builtin_fallback_command(FIFO_PIPE)
 
+    # stderr goes to CAPTURE_LOG_FILE instead of DEVNULL: a dead rtl_fm/sox/
+    # ffmpeg stage used to be completely invisible, because the FIFO reader
+    # pads an empty pipe with silence and the player keeps "playing".
+    try:
+        os.makedirs(os.path.dirname(CAPTURE_LOG_FILE), exist_ok=True)
+        err_target = open(CAPTURE_LOG_FILE, "ab")
+        err_target.write(f"\n--- {datetime.now().isoformat()} spawn {s_type}: {compiled_pipeline}\n".encode())
+        err_target.flush()
+    except Exception:
+        err_target = subprocess.DEVNULL
+    log.info("Spawning capture pipeline for %s: %s", s_type, compiled_pipeline)
     bot.hardware_process = subprocess.Popen(
         compiled_pipeline,
         shell=True,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=err_target,
         start_new_session=True,  # own process group, so stop_active_hardware_process() can killpg() every stage of the shell pipeline
     )
+    if err_target is not subprocess.DEVNULL:
+        err_target.close()  # child has its own dup of the fd
+    bot.expected_pipeline_running = True
+
+
+def _capture_log_tail(lines: int = 15) -> str:
+    try:
+        with open(CAPTURE_LOG_FILE, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 4096))
+            return "\n".join(f.read().decode(errors="replace").splitlines()[-lines:])
+    except Exception:
+        return "(capture log unavailable)"
+
+async def pipeline_watchdog():
+    """Surfaces the silent-failure modes: (1) capture pipeline exited while it
+    should be running -> log exit code + stderr tail and auto-restart with a
+    cap; (2) voice client connected but nothing playing -> log it."""
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        await asyncio.sleep(WATCHDOG_INTERVAL)
+        try:
+            proc = bot.hardware_process
+            if bot.expected_pipeline_running and proc is not None and proc.poll() is not None:
+                log.error("Capture pipeline exited unexpectedly (code %s). Last stderr:\n%s",
+                          proc.returncode, _capture_log_tail())
+                if bot.last_active_source and bot.watchdog_restarts < WATCHDOG_MAX_RESTARTS:
+                    bot.watchdog_restarts += 1
+                    log.warning("Watchdog restarting pipeline (attempt %d/%d)",
+                                bot.watchdog_restarts, WATCHDOG_MAX_RESTARTS)
+                    await asyncio.to_thread(spawn_hardware_capture_stream, bot.last_active_source)
+                else:
+                    bot.expected_pipeline_running = False
+                    log.error("Watchdog giving up on capture pipeline.")
+            elif bot.expected_pipeline_running and proc is not None:
+                bot.watchdog_restarts = 0
+            for vc in list(bot.voice_clients):
+                if bot.expected_pipeline_running and vc.is_connected() and not vc.is_playing() and not vc.is_paused():
+                    log.error("Voice client connected to %s but not playing; use /%s restart",
+                              getattr(vc.channel, "name", "?"), COMMAND_NAME)
+        except Exception as e:
+            log.exception("Watchdog iteration failed: %r", e)
 
 def resolve_active_source(detected_sources, target_source_type, target_device=None):
     """Resolves a specific hardware entry from the cache.
@@ -804,7 +885,12 @@ async def execute_stream_pipeline(interaction: discord.Interaction, channel: dis
             bot.fifo_reader = fifo_reader
             audio_stream = discord.PCMAudio(fifo_reader)
             transformer = discord.PCMVolumeTransformer(audio_stream, volume=CURRENT_VOLUME_LEVEL)
-            vc.play(transformer)
+            def _on_playback_end(error):
+                if error:
+                    log.error("Voice playback ended with error: %r", error)
+                else:
+                    log.warning("Voice playback ended (no error)")
+            vc.play(transformer, after=_on_playback_end)
 
         save_stream_state(interaction.guild.id, channel.id, active_source["type"],
                            selected_device=active_source.get("device"), is_active=True)

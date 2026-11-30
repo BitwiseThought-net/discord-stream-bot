@@ -1,7 +1,7 @@
 FROM python:3.11-slim
 
 # Prevent Python from writing cached compiled .pyc tracks onto the container image
-ENV PYTHONTONTWRITEBYTECODE=1
+ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
 # Install system dependencies, including Rust, Cargo, ALSA, SoX, usbutils, and RTL-SDR packages
