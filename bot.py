@@ -117,6 +117,7 @@ CAPTURE_LOG_FILE = os.getenv('CAPTURE_LOG_FILE', os.path.join(DATA_DIR, 'capture
 WATCHDOG_INTERVAL = float(os.getenv('WATCHDOG_INTERVAL', '5'))          # seconds between pipeline/voice health checks
 WATCHDOG_MAX_RESTARTS = int(os.getenv('WATCHDOG_MAX_RESTARTS', '5'))    # consecutive auto-restarts before giving up
 UNDERRUN_WARN_SECONDS = float(os.getenv('UNDERRUN_WARN_SECONDS', '5'))  # log if the FIFO yields only silence this long
+DAVE_AUTO_REINIT = os.getenv('DAVE_AUTO_REINIT', '0') == '1'  # experimental; reinit can discard a valid session
 DAVE_STUCK_SECONDS = float(os.getenv('DAVE_STUCK_SECONDS', '15'))
 log = logging.getLogger("streambot")
 
@@ -769,13 +770,15 @@ async def pipeline_watchdog():
                         and not getattr(conn, "can_encrypt", True):
                     since = bot.dave_not_ready_since.setdefault(vc.guild.id, time.monotonic())
                     if time.monotonic() - since >= DAVE_STUCK_SECONDS and vc.guild.id not in bot.dave_reinit_tried:
+                        log.error("DAVE stuck; session state: %s", _dave_session_diag(conn))
                         bot.dave_reinit_tried.add(vc.guild.id)
                         log.error("DAVE E2EE session not ready %.0fs after connect (protocol v%s): audio is being "
                                   "sent UNENCRYPTED and Discord clients will drop it. Re-initializing the DAVE "
-                                  "session once. Set LOG_LEVEL=DEBUG for MLS details; consider changing the "
+                                  "session once if DAVE_AUTO_REINIT=1. Set LOG_LEVEL=DEBUG for MLS details; consider changing the "
                                   "davey/discord.py versions.", DAVE_STUCK_SECONDS, conn.dave_protocol_version)
                         try:
-                            await conn.reinit_dave_session()
+                            if DAVE_AUTO_REINIT:
+                                await conn.reinit_dave_session()
                         except Exception as e:
                             log.error("DAVE re-init failed: %r", e)
                 else:
@@ -1006,6 +1009,27 @@ async def volume(interaction: discord.Interaction, percentage: int):
     await interaction.response.send_message(f"🔊 Dynamic playback volume adjusted and saved to **{percentage}%**.")
 
 
+def _dave_session_diag(conn) -> dict:
+    """Raw davey session internals (discord.py's can_encrypt is just ready+version)."""
+    out = {}
+    sess = getattr(conn, "dave_session", None)
+    if sess is None:
+        return {"dave_session": None}
+    def grab(name, fn):
+        try:
+            out[name] = fn()
+        except Exception as e:
+            out[name] = f"err:{e!r}"
+    grab("dave_status", lambda: str(sess.status))
+    grab("dave_ready", lambda: sess.ready)
+    grab("dave_session_can_encrypt", lambda: sess.can_encrypt)
+    grab("dave_epoch", lambda: sess.epoch)
+    grab("dave_user_ids", lambda: list(sess.get_user_ids()))
+    grab("dave_own_leaf", lambda: sess.own_leaf_index)
+    grab("dave_enc_stats", lambda: str(sess.get_encryption_stats()))
+    grab("dave_pending_transitions", lambda: dict(conn.dave_pending_transitions))
+    return out
+
 def _voice_diag_sync_snapshot(vc) -> dict:
     conn = getattr(vc, "_connection", None)
     src = getattr(vc, "source", None)
@@ -1018,6 +1042,7 @@ def _voice_diag_sync_snapshot(vc) -> dict:
         "dave_version": getattr(conn, "dave_protocol_version", None),
         "dave_can_encrypt": getattr(conn, "can_encrypt", None),
         "dave_downgraded": getattr(conn, "dave_downgraded", None),
+        **_dave_session_diag(conn),
         "source": type(src).__name__ if src else None,
         "volume": getattr(src, "volume", None),
         "reader_open": bool(r and not r.closed),
