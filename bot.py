@@ -145,6 +145,20 @@ except Exception as e:
     print(f"❌ Failed to secure persistent global pipe handles: {e}")
     sys.exit(1)
 
+def _check_davey_compat():
+    """discord.py 2.7.x predates davey 0.2's API (prepare_transition/execute_transition),
+    so with davey>=0.2 the DAVE session never becomes ready and voice is silent."""
+    try:
+        import importlib.metadata as md
+        ver = md.version("davey")
+        if tuple(int(x) for x in ver.split(".")[:2]) >= (0, 2):
+            log.error("davey %s installed: incompatible with this discord.py (DAVE session will never "
+                      "become ready, audio is sent unencrypted and dropped). Install davey<0.2 "
+                      "(e.g. 0.1.7) or upgrade discord.py to a release that supports davey 0.2.", ver)
+    except Exception:
+        pass
+
+
 class StreamBotClient(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
@@ -165,6 +179,7 @@ class StreamBotClient(discord.Client):
         self.fifo_reader = None  # currently-open read handle on FIFO_PIPE, see close_fifo_reader()
 
     async def setup_hook(self):
+        _check_davey_compat()
         self.tree.add_command(radio_group)
         await self.tree.sync()
         self.watchdog_task = asyncio.create_task(pipeline_watchdog())

@@ -26,9 +26,13 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-# Install Python requirements including PyNaCl, encryption tools, and davey protocol layers
+# Install Python requirements including PyNaCl, encryption tools, and davey protocol layers.
+# davey is pinned below 0.2: davey 0.2.0 (2026-11-01) stopped updating keys inside
+# process_welcome()/process_commit() and requires prepare_transition()/execute_transition(),
+# which discord.py 2.7.1 never calls -> DAVE session never 'ready' -> audio sent unencrypted
+# and silently dropped by Discord clients. See memory/05-silent-stream-outage-diagnosis.md.
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir discord.py PyNaCl davey pytest pytest-cov numpy
+    pip install --no-cache-dir discord.py PyNaCl "davey>=0.1.7,<0.2" pytest pytest-cov numpy
 
 # Copy the application repository files into the image workspace layer
 COPY . .

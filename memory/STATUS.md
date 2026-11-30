@@ -1,13 +1,15 @@
 ---
-last_updated_by: LLM session 2, silent-stream outage investigation (see file 05)
+last_updated_by: LLM session 2, outage ROOT CAUSE = davey 0.2.0 vs discord.py 2.7.1 (file 05)
 verified_against: full repo checkout, bot.py + sources/*.py + tests/
 ---
 
 # Project status
 
 ## >>> CURRENT TOP PRIORITY (session 2): bot not streaming, no log errors
-See `05-silent-stream-outage-diagnosis.md`. Root cause on the live host is
-NOT confirmed (no Discord/SDR in sandbox). Diagnostics + watchdog were added
+See `05-silent-stream-outage-diagnosis.md` (UPDATE 4). ROOT CAUSE FOUND: unpinned
+`davey` resolved to 0.2.0, incompatible with discord.py 2.7.1 (DAVE session never
+ready -> unencrypted audio dropped). Fix = Dockerfile pin `davey<0.2`; needs host
+rebuild + `/radio diag` confirmation. Diagnostics + watchdog were added
 so the next run will surface it: check `docker compose logs` and
 `/data/capture.log` first. NOTE: bot.py now uses a custom `FifoPCMReader`
 (zero-pads on underrun) - files 01 and the Done list below predate that and
