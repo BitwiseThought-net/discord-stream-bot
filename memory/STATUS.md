@@ -1,9 +1,17 @@
 ---
-last_updated_by: LLM session, analysis pass + fix pass (efficiency + streaming latency)
+last_updated_by: LLM session 2, silent-stream outage investigation (see file 05)
 verified_against: full repo checkout, bot.py + sources/*.py + tests/
 ---
 
 # Project status
+
+## >>> CURRENT TOP PRIORITY (session 2): bot not streaming, no log errors
+See `05-silent-stream-outage-diagnosis.md`. Root cause on the live host is
+NOT confirmed (no Discord/SDR in sandbox). Diagnostics + watchdog were added
+so the next run will surface it: check `docker compose logs` and
+`/data/capture.log` first. NOTE: bot.py now uses a custom `FifoPCMReader`
+(zero-pads on underrun) - files 01 and the Done list below predate that and
+are partly outdated on the reader details.
 
 ## What this project is
 A containerized Discord bot (`bot.py`, ~1365 lines, single file) that
@@ -17,8 +25,8 @@ project). Slash commands live under one `app_commands.Group` (`/radio ...`
 by default, name configurable).
 
 ## Test suite
-262 tests, all passing as of this session (`DISCORD_TOKEN=x python3 -m
-pytest tests/ -q`), 97.65% coverage. Note: an earlier note (see
+267 tests, all passing as of session 2 (`DISCORD_TOKEN=x python3 -m
+pytest tests/ -q`), ~95.6% coverage (was 262 / 97.65% in session 1). Note: an earlier note (see
 `01-redundant-ffmpeg-relay.md`) had flagged
 `TestStopActiveHardwareProcessMore::test_second_wait_succeeds_after_sigterm_timeout`
 and `::test_final_kill_also_raises_is_swallowed` as failing on that

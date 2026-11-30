@@ -96,3 +96,10 @@ confirmed `stop_active_hardware_process()` itself is byte-for-byte
 unchanged by this fix, so these are pre-existing failures, not a
 regression from this change, but worth someone's attention.
 
+
+---
+
+## NOTE (session 2) - outdated
+The reader is no longer a plain `open(FIFO_PIPE, "rb")`. The code now uses
+`FifoPCMReader` (O_NONBLOCK + select, zero-pad on underrun). The
+BufferedReader-blocking reasoning above no longer applies; see file 05.

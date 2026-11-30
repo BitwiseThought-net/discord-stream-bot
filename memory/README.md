@@ -46,3 +46,9 @@ scratch or accidentally re-litigated.
 - `04-misc-efficiency-notes.md` - OPEN, lower priority. Smaller items:
   a Dockerfile env var typo, scattered duplicate `STATE_FILE` reads, and a
   couple of things worth a comment/test rather than a code change.
+- `05-silent-stream-outage-diagnosis.md` - PARTIAL. Session 2: bot stopped
+  streaming with no log errors. Records why failures were invisible (stderr
+  to DEVNULL, silence-padding reader, no process monitoring), ranked
+  hypotheses, the diagnostics/watchdog added, and live-host next steps.
+  Also flags that file 01's reader description is outdated (code now uses
+  `FifoPCMReader`).
