@@ -117,6 +117,7 @@ CAPTURE_LOG_FILE = os.getenv('CAPTURE_LOG_FILE', os.path.join(DATA_DIR, 'capture
 WATCHDOG_INTERVAL = float(os.getenv('WATCHDOG_INTERVAL', '5'))          # seconds between pipeline/voice health checks
 WATCHDOG_MAX_RESTARTS = int(os.getenv('WATCHDOG_MAX_RESTARTS', '5'))    # consecutive auto-restarts before giving up
 UNDERRUN_WARN_SECONDS = float(os.getenv('UNDERRUN_WARN_SECONDS', '5'))  # log if the FIFO yields only silence this long
+DAVE_STUCK_SECONDS = float(os.getenv('DAVE_STUCK_SECONDS', '15'))
 log = logging.getLogger("streambot")
 
 CURRENT_TUNED_CHANNEL = "94.9M"
@@ -158,6 +159,8 @@ class StreamBotClient(discord.Client):
         self.watchdog_task = None
         self.last_active_source = None
         self.watchdog_restarts = 0
+        self.dave_not_ready_since = {}
+        self.dave_reinit_tried = set()
         self.fifo_reader = None  # currently-open read handle on FIFO_PIPE, see close_fifo_reader()
 
     async def setup_hook(self):
@@ -761,6 +764,23 @@ async def pipeline_watchdog():
             elif bot.expected_pipeline_running and proc is not None:
                 bot.watchdog_restarts = 0
             for vc in list(bot.voice_clients):
+                conn = getattr(vc, "_connection", None)
+                if conn is not None and vc.is_connected() and getattr(conn, "dave_protocol_version", 0) \
+                        and not getattr(conn, "can_encrypt", True):
+                    since = bot.dave_not_ready_since.setdefault(vc.guild.id, time.monotonic())
+                    if time.monotonic() - since >= DAVE_STUCK_SECONDS and vc.guild.id not in bot.dave_reinit_tried:
+                        bot.dave_reinit_tried.add(vc.guild.id)
+                        log.error("DAVE E2EE session not ready %.0fs after connect (protocol v%s): audio is being "
+                                  "sent UNENCRYPTED and Discord clients will drop it. Re-initializing the DAVE "
+                                  "session once. Set LOG_LEVEL=DEBUG for MLS details; consider changing the "
+                                  "davey/discord.py versions.", DAVE_STUCK_SECONDS, conn.dave_protocol_version)
+                        try:
+                            await conn.reinit_dave_session()
+                        except Exception as e:
+                            log.error("DAVE re-init failed: %r", e)
+                else:
+                    bot.dave_not_ready_since.pop(vc.guild.id, None)
+                    bot.dave_reinit_tried.discard(vc.guild.id)
                 if bot.expected_pipeline_running and vc.is_connected() and not vc.is_playing() and not vc.is_paused():
                     log.error("Voice client connected to %s but not playing; use /%s restart",
                               getattr(vc.channel, "name", "?"), COMMAND_NAME)
