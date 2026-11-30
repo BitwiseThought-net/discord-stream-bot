@@ -400,7 +400,7 @@ class TestExecuteStreamPipelineFull:
 
 
 # ======================================================================
-# /radio on, off, restart, volume
+# /stream on, off, restart, volume
 # ======================================================================
 
 class TestStartCommand:
@@ -462,7 +462,7 @@ class TestRestartCommand:
         interaction = make_interaction(voice_client=None)
         run(bot.restart.callback(interaction))
         interaction.response.send_message.assert_called_once()
-        assert "Use `/radio on`" in str(interaction.response.send_message.call_args)
+        assert "Use `/stream on`" in str(interaction.response.send_message.call_args)
 
     def test_not_connected_is_connected_false(self):
         fake_vc = MagicMock()
@@ -601,7 +601,7 @@ class TestVolumeCommand:
 
 
 # ======================================================================
-# /radio input (list mode + switch mode)
+# /stream input (list mode + switch mode)
 # ======================================================================
 
 class TestSetInputListMode:
@@ -740,7 +740,7 @@ class TestSetInputSwitchMode:
 
 
 # ======================================================================
-# /radio auto
+# /stream auto
 # ======================================================================
 
 class TestAutoInputCommand:
@@ -751,7 +751,7 @@ class TestAutoInputCommand:
 
     def test_no_probeable_sources(self):
         """test_signal (and any other source without probe_signal) isn't
-        probeable -- /radio auto should say so generically, without any
+        probeable -- /stream auto should say so generically, without any
         ALSA/USB-specific wording baked into bot.py."""
         channel = MagicMock()
         interaction = make_interaction(user_voice_channel=channel)
@@ -846,7 +846,7 @@ class TestAutoInputCommand:
 
 
 # ======================================================================
-# /radio channel
+# /stream channel
 # ======================================================================
 
 class TestTuneChannelCommand:
@@ -945,7 +945,7 @@ class TestTuneChannelCommand:
 
 
 # ======================================================================
-# /radio sleep, sleep_timer_worker
+# /stream sleep, sleep_timer_worker
 # ======================================================================
 
 class TestSleepCommand:
@@ -1034,7 +1034,7 @@ class TestSleepTimerWorker:
 
 
 # ======================================================================
-# /radio wake, wake_timer_worker
+# /stream wake, wake_timer_worker
 # ======================================================================
 
 class TestWakeCommand:
@@ -1421,7 +1421,7 @@ class TestCloseFifoReader:
     """close_fifo_reader() -- added alongside the fix that made execute_stream_pipeline()
     close the previous FIFO read handle deterministically instead of relying on GC to
     eventually drop it once the old AudioPlayer thread finishes tearing down. Not just an
-    fd-leak concern: without this, a /radio restart could briefly leave two readers attached
+    fd-leak concern: without this, a /stream restart could briefly leave two readers attached
     to the same FIFO at once, and POSIX doesn't guarantee which reader gets which bytes when
     there's more than one."""
 

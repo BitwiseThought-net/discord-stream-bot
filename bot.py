@@ -59,7 +59,7 @@ from discord.ext import commands
 #
 #   probe_signal(instance: dict) -> tuple[str, str]
 #       Live "is this instance actually receiving something" check, used by
-#       `/radio input` (listing) and `/radio auto`. Returns
+#       `/stream input` (listing) and `/stream auto`. Returns
 #       (status, detail) where status is one of "signal" / "silent" /
 #       "error". Sources that can't meaningfully be probed (e.g. there's
 #       only ever one instance, so there's nothing to disambiguate) should
@@ -82,7 +82,7 @@ from discord.ext import commands
 # 1. ENVIRONMENT CONFIGURATION & DATA INSTANTIATIONS
 # =========================================================================
 DISCORD_TOKEN = os.getenv('DISCORD_TOKEN')
-COMMAND_NAME = os.getenv('COMMAND_BASE', 'radio')
+COMMAND_NAME = os.getenv('COMMAND_BASE', 'stream')
 RECOVERY_MODE = os.getenv('RECOVERY_MODE', 'resume')
 
 DATA_DIR = os.getenv('DATA_DIR', '/data')
@@ -545,7 +545,7 @@ class FifoPCMReader:
     ``open(FIFO_PIPE, "rb")`` (a BufferedReader). discord.py's AudioPlayer
     thread calls ``.read(3840)`` on it every 20ms, and a BufferedReader holds
     an internal lock for the whole duration of a read. If the capture pipeline
-    has been killed (``/radio off``, ``/radio restart``, a source swap, or a
+    has been killed (``/stream off``, ``/stream restart``, a source swap, or a
     crashed rtl_fm/ffmpeg), the FIFO is empty but never hits EOF (because
     PIPE_WRITE_HANDLE is a permanent writer), so that read blocks forever
     *holding the lock*. Calling ``.close()`` from the asyncio event-loop thread
@@ -637,7 +637,7 @@ def close_fifo_reader():
     immediately -- the thread's own teardown (which is what would drop that
     last reference) happens asynchronously in the background. If
     execute_stream_pipeline() immediately opens a *new* reader and calls
-    vc.play() again (exactly what /radio restart does), there's a real
+    vc.play() again (exactly what /stream restart does), there's a real
     window where two readers are attached to the same FIFO at once, and
     POSIX doesn't guarantee a FIFO's bytes go to any particular reader when
     there's more than one -- audio could get split between the old and new
@@ -883,7 +883,7 @@ async def execute_stream_pipeline(interaction: discord.Interaction, channel: dis
 
         active_source = resolve_active_source(detected_sources, target_source_type, target_device)
     except Exception:
-        await interaction.followup.send("❌ Data engine error. Rebuild profiles using `/radio input` with no index.")
+        await interaction.followup.send("❌ Data engine error. Rebuild profiles using `/stream input` with no index.")
         return
 
     try:
@@ -911,7 +911,7 @@ async def execute_stream_pipeline(interaction: discord.Interaction, channel: dis
             # returning short reads -- and real EOF never happens here since
             # PIPE_WRITE_HANDLE keeps a permanent writer on the FIFO.
             #
-            # close_fifo_reader() first: vc.stop() (e.g. from /radio restart)
+            # close_fifo_reader() first: vc.stop() (e.g. from /stream restart)
             # only signals the old AudioPlayer thread to end and returns
             # immediately, it doesn't wait for that thread to actually tear
             # down and drop its reference to the old reader. Without an
@@ -972,7 +972,7 @@ async def stop(interaction: discord.Interaction):
 async def restart(interaction: discord.Interaction):
     vc = interaction.guild.voice_client
     if not vc or not vc.is_connected():
-        await interaction.response.send_message("I'm not currently connected to a voice channel. Use `/radio on` instead.", ephemeral=True)
+        await interaction.response.send_message("I'm not currently connected to a voice channel. Use `/stream on` instead.", ephemeral=True)
         return
 
     await interaction.response.defer(ephemeral=True)
@@ -1101,7 +1101,7 @@ def _scan_and_probe_sources_sync():
 @app_commands.describe(index="Catalog index to switch to. Omit this to re-scan and list all available sources instead.")
 async def set_input(interaction: discord.Interaction, index: Optional[int] = None):
     if index is None:
-        # ---- LIST MODE: re-scan hardware and display the catalog (formerly /radio list) ----
+        # ---- LIST MODE: re-scan hardware and display the catalog (formerly /stream list) ----
         await interaction.response.defer(ephemeral=False)
         sources, signal_map = await asyncio.to_thread(_scan_and_probe_sources_sync)
 
@@ -1128,13 +1128,13 @@ async def set_input(interaction: discord.Interaction, index: Optional[int] = Non
             response += "⚠️ *No physical audio hardware interfaces detected on this station. Falling back to internal system loops.*\n"
         elif error_count > 0:
             response += f"\n⚠️ *{error_count} probe(s) failed to get a real reading, treat those as unknown, not confirmed silent. See the error detail per line.*"
-        response += "\n*Run `/radio input <index>` to switch to one of these sources.*"
+        response += "\n*Run `/stream input <index>` to switch to one of these sources.*"
         await interaction.followup.send(response)
         return
 
-    # ---- SWITCH MODE: an index was supplied, so pick that source (formerly /radio input <index>) ----
+    # ---- SWITCH MODE: an index was supplied, so pick that source (formerly /stream input <index>) ----
     if not os.path.exists(SOURCES_CACHE_FILE):
-        await interaction.response.send_message("❌ Error: Device catalog not initialized. Run `/radio input` with no index to scan first.", ephemeral=True)
+        await interaction.response.send_message("❌ Error: Device catalog not initialized. Run `/stream input` with no index to scan first.", ephemeral=True)
         return
 
     try:
@@ -1489,7 +1489,7 @@ async def on_ready():
         clear_stream_state()
 
 # =========================================================================
-# 8. GENERIC ACTION DISPATCH ("/radio channel scan")
+# 8. GENERIC ACTION DISPATCH ("/stream channel scan")
 # =========================================================================
 # bot.py has no idea what a "scan" IS -- it only knows how to ask whichever
 # source is currently active whether it advertises "scan_range" in its
@@ -1517,7 +1517,7 @@ def get_current_source_type():
 
 def parse_scan_range(frequency_arg: str, default_start_mhz: float,
                       default_end_mhz: float, max_span_mhz: float):
-    """Parses a '/radio channel' argument of 'scan' or 'scan <start>-<end>' (MHz)
+    """Parses a '/stream channel' argument of 'scan' or 'scan <start>-<end>' (MHz)
     into a (start_hz, end_hz) tuple. Returns None if the argument isn't a scan
     request at all, so the caller falls through to normal single-frequency tuning.
     Raises ValueError on a malformed or out-of-bounds range.
@@ -1548,7 +1548,7 @@ def parse_scan_range(frequency_arg: str, default_start_mhz: float,
 
 
 async def handle_channel_scan_request(interaction: discord.Interaction, frequency_arg: str):
-    """Entry point for a '/radio channel scan[...]' argument. Looks up
+    """Entry point for a '/stream channel scan[...]' argument. Looks up
     whichever source is currently active, confirms it actually supports the
     "scan_range" action, and only then parses the argument/runs the scan --
     a source that doesn't support scanning gets a clear message instead of
@@ -1563,7 +1563,7 @@ async def handle_channel_scan_request(interaction: discord.Interaction, frequenc
         active_description = getattr(active_module, "DESCRIPTION", current_source_type)
         await interaction.response.send_message(
             f"❌ The active source (**{active_description}**) doesn't support frequency scanning. "
-            f"Switch to an SDR source with `/radio input` first.",
+            f"Switch to an SDR source with `/stream input` first.",
             ephemeral=True
         )
         return
@@ -1622,10 +1622,10 @@ async def execute_channel_scan(interaction: discord.Interaction, scan_range, sca
         response = f"📻 **Clear Channels Found ({start_mhz:.1f}MHz - {end_mhz:.1f}MHz):**\n"
         for entry in catalog:
             response += f"`{entry['frequency']}` : {entry['power_db']} dB\n"
-        response += "\n*Run `/radio channel <frequency>` to tune to one of these.*\n"
+        response += "\n*Run `/stream channel <frequency>` to tune to one of these.*\n"
 
     if was_streaming:
-        response += "⚠️ *The pipeline that was running before this scan is now stopped. Use `/radio restart` or `/radio on` to resume it.*"
+        response += "⚠️ *The pipeline that was running before this scan is now stopped. Use `/stream restart` or `/stream on` to resume it.*"
 
     # Discord caps messages at 2000 characters; split long catalogs across multiple sends.
     for chunk_start in range(0, len(response), 1900):
@@ -1638,6 +1638,6 @@ if __name__ == "__main__":
     # starts (unlike discovery scans, which happen continuously while the
     # bot is live), so blocking here on apt-get is fine. Sources that pick
     # up a *new* dependency later (e.g. an admin drops in an updated file)
-    # can be re-checked on demand with `/radio deps`.
+    # can be re-checked on demand with `/stream deps`.
     ensure_source_dependencies_installed()
     bot.run(DISCORD_TOKEN, log_level=getattr(logging, os.getenv('LOG_LEVEL', 'INFO').upper(), logging.INFO))

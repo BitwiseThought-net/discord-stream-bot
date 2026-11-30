@@ -13,7 +13,7 @@ A lightweight, containerized Discord bot built for Linux environments (including
 * 🔄 **Auto-Start on Boot:** Configured to instantly spin up and reconnect if the host environment restarts or loses power.
 * 🛠️ **Zero Manual Coding Configuration:** Configuration settings are handled completely through environment variables.
 * 📜 **Automated Installer:** Includes a cross-distro bash setup script that configures required dependencies automatically across Debian/Ubuntu, Fedora/RHEL, and Arch Linux ecosystems.
-* 🚀 **Custom Dynamic Slash Commands:** The root name of the slash command group can be parameterized right in your environment configuration (e.g., `/radio on` vs `/stream on`).
+* 🚀 **Custom Dynamic Slash Commands:** The root name of the slash command group can be parameterized right in your environment configuration (e.g., `/stream on` vs `/radio on`).
 * 🔍 **Automated Hardware Discovery:** The bot scans hardware capabilities on startup to automatically determine correct ALSA card assignments and mono/stereo channel capability mappings.
 * 🎵 **On-the-Fly Volume Control:** Allows users to slide audio volume constraints smoothly between 0% and 100% at runtime natively in Discord.
 * 💤 **Sleep & Wake Timers:** Features flexible absolute (e.g., `3:34pm`) and relative (e.g., `45m`, `1.5h`) duration arguments to handle automated connection and disconnection rules.
@@ -71,7 +71,7 @@ You can deploy the entire setup automatically using the `setup.sh` script. This 
 3. Open the newly generated `.env` file and insert your real Discord Token and desired structural configurations:
    ```env
    DISCORD_TOKEN=your_actual_discord_bot_token_here
-   COMMAND_BASE=radio
+   COMMAND_BASE=stream
    RECOVERY_MODE=resume
    ```
 
@@ -105,10 +105,10 @@ The `RECOVERY_MODE` variable manages how the bot responds when the container eng
 ---
 
 ## Commands
-*Assuming `COMMAND_BASE=radio` inside your `.env` configuration file (type these instructions into any text channel visible to the bot inside your authorized server):*
+*Assuming `COMMAND_BASE=stream` inside your `.env` configuration file (type these instructions into any text channel visible to the bot inside your authorized server):*
 
-* `/radio on` - Directs the bot to join your active voice channel, auto-detect hardware variables, and begin piping your live PC audio stream.
-* `/radio off` - Terminates the active FFmpeg session, flushes current crash recovery data states, and safely disconnects the bot from voice.
-* `/radio volume <0-100>` - Dynamically modifies stream playback amplitude parameters on the fly via a native integer slider inside Discord.
-* `/radio sleep <time>` - Configures a sleep timer to automatically disconnect after a set time. Accepts relative intervals (e.g., `45s`, `15m`, `1.5h`) or absolute timeline positions (e.g., `11:45pm`, `14:30`).
-* `/radio wake <time>` - Configures a wake timer based on the user's active channel position. When the absolute or relative duration value hits zero, the bot automatically wakes up, joins that voice slot, and resumes encoding live audio.
+* `/stream on` - Directs the bot to join your active voice channel, auto-detect hardware variables, and begin piping your live PC audio stream.
+* `/stream off` - Terminates the active FFmpeg session, flushes current crash recovery data states, and safely disconnects the bot from voice.
+* `/stream volume <0-100>` - Dynamically modifies stream playback amplitude parameters on the fly via a native integer slider inside Discord.
+* `/stream sleep <time>` - Configures a sleep timer to automatically disconnect after a set time. Accepts relative intervals (e.g., `45s`, `15m`, `1.5h`) or absolute timeline positions (e.g., `11:45pm`, `14:30`).
+* `/stream wake <time>` - Configures a wake timer based on the user's active channel position. When the absolute or relative duration value hits zero, the bot automatically wakes up, joins that voice slot, and resumes encoding live audio.

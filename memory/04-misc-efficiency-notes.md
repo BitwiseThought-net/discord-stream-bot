@@ -62,7 +62,7 @@ Nothing in `bot.py` sets `fcntl.F_SETPIPE_SZ` on `FIFO_PIPE`. At
 48kHz/stereo/16-bit, 64KB is roughly a third of a second of audio buffer
 headroom between a capture-side write and the Discord-side read. This is
 probably fine in the common case (both sides are running close to
-real-time), but if the aircraft/satellite/radio sources ever show audible
+real-time), but if the aircraft/satellite/stream sources ever show audible
 glitches under bursty scheduling (e.g. a heavily loaded Raspberry Pi),
 increasing the pipe buffer via `fcntl.fcntl(GLOBAL_FIFO_FD,
 fcntl.F_SETPIPE_SZ, <bytes>)` at startup is a cheap thing to try. Not

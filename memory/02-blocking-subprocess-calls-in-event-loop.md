@@ -35,8 +35,8 @@ Because this is a single-process `discord.Client` with one event loop,
 blocking that thread for up to ~2 seconds blocks *everything* else the bot
 is doing at that moment: the Discord gateway's heartbeat/heartbeat-ACK
 handling, every other guild's slash commands, voice websocket keepalives,
-all of it - not just the guild that issued the `/radio stop` or
-`/radio restart`. Discord's gateway will eventually consider a
+all of it - not just the guild that issued the `/stream stop` or
+`/stream restart`. Discord's gateway will eventually consider a
 sufficiently-delayed heartbeat ACK a dead connection and force a
 reconnect; even short of that threshold, this is directly-felt latency on
 exactly the commands users are most likely to notice (start/stop/restart),

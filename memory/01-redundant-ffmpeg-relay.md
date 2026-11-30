@@ -58,7 +58,7 @@ Traced this further than "probably fine" and found a real correctness
 issue, not just a leak: `vc.stop()` only *signals* the old `AudioPlayer`
 thread to end and returns immediately — the thread's actual teardown (the
 point where its last reference to the old `PCMAudio`/file object drops)
-happens asynchronously. `/radio restart` calls `stop_active_hardware_process()`
+happens asynchronously. `/stream restart` calls `stop_active_hardware_process()`
 + `vc.stop()` then immediately calls `execute_stream_pipeline()` again,
 which used to open a brand-new `open(FIFO_PIPE, "rb")` with no coordination
 with the old one. That leaves a real window where two readers can be
