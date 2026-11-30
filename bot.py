@@ -985,6 +985,44 @@ async def volume(interaction: discord.Interaction, percentage: int):
                        selected_device=current_device, is_active=True)
     await interaction.response.send_message(f"🔊 Dynamic playback volume adjusted and saved to **{percentage}%**.")
 
+
+def _voice_diag_sync_snapshot(vc) -> dict:
+    conn = getattr(vc, "_connection", None)
+    src = getattr(vc, "source", None)
+    r = bot.fifo_reader
+    return {
+        "connected": vc.is_connected(), "playing": vc.is_playing(), "paused": vc.is_paused(),
+        "sequence": getattr(vc, "sequence", None), "timestamp": getattr(vc, "timestamp", None),
+        "latency_ms": round(vc.latency * 1000, 1) if vc.latency != float("inf") else None,
+        "endpoint": getattr(vc, "endpoint", None),
+        "dave_version": getattr(conn, "dave_protocol_version", None),
+        "dave_can_encrypt": getattr(conn, "can_encrypt", None),
+        "dave_downgraded": getattr(conn, "dave_downgraded", None),
+        "source": type(src).__name__ if src else None,
+        "volume": getattr(src, "volume", None),
+        "reader_open": bool(r and not r.closed),
+        "underrun_frames": getattr(r, "underrun_frames", None),
+        "pipeline_alive": bool(bot.hardware_process and bot.hardware_process.poll() is None),
+    }
+
+@radio_group.command(name="diag", description="Voice/pipeline diagnostics: is audio actually being sent?")
+async def diag(interaction: discord.Interaction):
+    vc = interaction.guild.voice_client
+    if not vc:
+        await interaction.response.send_message("Not connected to a voice channel.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    a = _voice_diag_sync_snapshot(vc)
+    await asyncio.sleep(2.0)
+    b = _voice_diag_sync_snapshot(vc)
+    pkts = None
+    if a["sequence"] is not None and b["sequence"] is not None:
+        pkts = (b["sequence"] - a["sequence"]) % 65536
+    b["packets_sent_in_2s"] = pkts
+    b["expected_packets_in_2s"] = 100
+    log.warning("DIAG %s", b)
+    await interaction.followup.send("```\n" + "\n".join(f"{k}: {v}" for k, v in b.items()) + "\n```")
+
 # =========================================================================
 # 5. DEVICE CATALOG SELECTION & DYNAMIC TUNING COMMANDS
 # =========================================================================
@@ -1542,4 +1580,4 @@ if __name__ == "__main__":
     # up a *new* dependency later (e.g. an admin drops in an updated file)
     # can be re-checked on demand with `/radio deps`.
     ensure_source_dependencies_installed()
-    bot.run(DISCORD_TOKEN)
+    bot.run(DISCORD_TOKEN, log_level=getattr(logging, os.getenv('LOG_LEVEL', 'INFO').upper(), logging.INFO))

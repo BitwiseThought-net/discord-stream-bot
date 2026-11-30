@@ -3,6 +3,7 @@ services:
     build: .
     container_name: discord_audio_bot
     restart: always
+    init: true
     privileged: true
     network_mode: host
     environment:
@@ -10,6 +11,7 @@ services:
       - COMMAND_BASE=${COMMAND_BASE:-radio}
       - RECOVERY_MODE=${RECOVERY_MODE:-resume}
       - DEPENDENCY_WEBHOOK_URL=${DEPENDENCY_WEBHOOK_URL:-}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
     volumes:
       - discord_bot_data:/data
       - ./sources:/sources:ro
