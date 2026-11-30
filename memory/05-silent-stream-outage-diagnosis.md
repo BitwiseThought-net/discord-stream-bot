@@ -101,3 +101,19 @@ Added: `/radio diag` (samples vc.sequence over 2s: expect ~100 packets;
 reports dave_can_encrypt, dave_version, playing, reader state) and
 LOG_LEVEL env (set DEBUG to see discord.py DAVE/voice debug logs).
 Next: run `/radio diag` while the tone plays, and LOG_LEVEL=DEBUG logs.
+
+---
+
+## UPDATE 2 - ROOT CAUSE LOCATED (strong evidence)
+`/radio diag` on the host: playing True, packets_sent_in_2s=100 (== expected),
+reader healthy, volume 1.0, BUT `dave_version: 1` and `dave_can_encrypt: False`.
+discord.py 2.7.1 `VoiceClient._get_voice_packet` sends the raw opus frame
+UNENCRYPTED when `dave_session` is not `ready`. Channel requires DAVE E2EE so
+listeners drop it: silent output, zero errors (DAVE is logged at DEBUG only).
+So the outage is the DAVE/MLS handshake never completing, NOT capture/FIFO/volume.
+Versions on host: discord.py 2.7.1, davey 0.2.0, PyNaCl 1.6.2, aarch64.
+Code added: watchdog detects "dave protocol != 0 and not can_encrypt for
+DAVE_STUCK_SECONDS (15)", logs ERROR and tries `reinit_dave_session()` once.
+Open / next: run with LOG_LEVEL=DEBUG and look for "MLS ... processed",
+"Set MLS external sender", `_recover_from_invalid_commit`; try pinning davey
+(0.1.7 etc.) or discord.py (2.7.0) in Dockerfile; test clean (re)connect.
