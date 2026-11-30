@@ -1,7 +1,7 @@
 """Tests for the "DEPENDENCY WHITELISTING & AUTO-INSTALL" subsystem in
 bot.py: collect_required_packages, is_package_installed, install_package,
 report_missing_dependency, ensure_source_dependencies_installed, and the
-`/radio deps` command. load_package_allowlist's happy-path is exercised
+`/stream deps` command. load_package_allowlist's happy-path is exercised
 implicitly via ensure_source_dependencies_installed; its exception branch
 is already covered in tests/test_bot_commands.py
 (TestLoadPackageAllowlistExceptionBranch).
@@ -351,7 +351,7 @@ class TestEnsureSourceDependenciesInstalled:
 
 
 # ======================================================================
-# /radio deps command
+# /stream deps command
 # ======================================================================
 
 class TestCheckDepsCommand:

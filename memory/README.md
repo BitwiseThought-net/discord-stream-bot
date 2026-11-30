@@ -29,7 +29,7 @@ scratch or accidentally re-litigated.
 - `STATUS.md` - current state, priorities, what to look at next.
 - `01-redundant-ffmpeg-relay.md` - DONE. Removed a redundant second ffmpeg
   process on the Discord-facing leg of the pipeline; also fixed a related
-  FIFO-reader race on `/radio restart`. (Migrated here from the repo root,
+  FIFO-reader race on `/stream restart`. (Migrated here from the repo root,
   where it was originally written - it belongs in this log.)
 - `02-blocking-subprocess-calls-in-event-loop.md` - DONE. The biggest
   latency-relevant finding from this session: process-teardown code with

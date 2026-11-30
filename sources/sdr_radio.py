@@ -31,7 +31,7 @@ DESCRIPTION = "Radio (FM & HAM)"
 REQUIRED_PACKAGES = ["usbutils", "rtl-sdr", "sox", "libsox-fmt-all"]
 
 # Optional capabilities this source exposes beyond the base discover()/
-# build_command() contract, e.g. bot.py's `/radio channel scan` only offers
+# build_command() contract, e.g. bot.py's `/stream channel scan` only offers
 # itself for the currently active source if "scan_range" is listed here --
 # see the "SOURCE PLUGIN CONTRACT" note in bot.py.
 SUPPORTED_ACTIONS = ["scan_range"]

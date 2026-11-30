@@ -40,7 +40,7 @@ ffmpeg process spun up for a channel-duplication no-op.
 ## Why this matters for latency specifically
 Every extra pipeline stage means:
 - One more process fork/exec at stream start, source switch, frequency
-  retune-that-restarts-the-pipeline, and `/radio restart` - all of which go
+  retune-that-restarts-the-pipeline, and `/stream restart` - all of which go
   through `spawn_hardware_capture_stream()`, which calls
   `stop_active_hardware_process()` + re-spawns the whole shell chain from
   scratch every time.
@@ -49,7 +49,7 @@ Every extra pipeline stage means:
   *first* bytes to reach the FIFO, and those bytes have to have already
   passed through every stage in the chain, so an extra stage very directly
   adds to the time before that first select() wakeup fires (and therefore
-  to how long `/radio start`/`/radio restart` feels like it takes before
+  to how long `/stream start`/`/stream restart` feels like it takes before
   audio is audible).
 - One more process's ongoing CPU/memory footprint for the life of the
   stream (small per-process, but this project explicitly targets

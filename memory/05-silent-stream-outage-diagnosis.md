@@ -60,7 +60,7 @@ more - it no longer describes the code.
   logs ERROR when a voice client is connected but not playing.
 - `vc.play(..., after=_on_playback_end)` logs error/non-error end.
 - `stop_active_hardware_process()` clears `expected_pipeline_running` so
-  deliberate stops (`/radio off`, scan, sleep) are not "recovered".
+  deliberate stops (`/stream off`, scan, sleep) are not "recovered".
 - Dockerfile: fixed `PYTHONTONTWRITEBYTECODE` typo (file 04 item).
 - New `tests/test_diagnostics.py` (5 tests, incl. first coverage of
   `FifoPCMReader`). Suite: 267 passing, 95.6% coverage.
@@ -97,15 +97,15 @@ davey 0.2.0, PyNaCl 1.6.2):
 => Bot-side path looks healthy; suspects now: DAVE/E2EE not ready (audio
    encrypted/unsendable), UDP packets not being sent/received, or
    Discord-side client mute/volume on the bot.
-Added: `/radio diag` (samples vc.sequence over 2s: expect ~100 packets;
+Added: `/stream diag` (samples vc.sequence over 2s: expect ~100 packets;
 reports dave_can_encrypt, dave_version, playing, reader state) and
 LOG_LEVEL env (set DEBUG to see discord.py DAVE/voice debug logs).
-Next: run `/radio diag` while the tone plays, and LOG_LEVEL=DEBUG logs.
+Next: run `/stream diag` while the tone plays, and LOG_LEVEL=DEBUG logs.
 
 ---
 
 ## UPDATE 2 - ROOT CAUSE LOCATED (strong evidence)
-`/radio diag` on the host: playing True, packets_sent_in_2s=100 (== expected),
+`/stream diag` on the host: playing True, packets_sent_in_2s=100 (== expected),
 reader healthy, volume 1.0, BUT `dave_version: 1` and `dave_can_encrypt: False`.
 discord.py 2.7.1 `VoiceClient._get_voice_packet` sends the raw opus frame
 UNENCRYPTED when `dave_session` is not `ready`. Channel requires DAVE E2EE so
@@ -129,10 +129,10 @@ later, so raw packets go out unencrypted. No proposals line seen (server
 sent a Welcome directly). Unexplained: why davey `ready` stays False after a
 successful process_welcome (davey 0.2.0, aarch64, discord.py 2.7.1).
 Changed: auto `reinit_dave_session()` is now OPT-IN (DAVE_AUTO_REINIT=1)
-since it may discard a valid session; `/radio diag` and the watchdog now
+since it may discard a valid session; `/stream diag` and the watchdog now
 dump davey internals (status, ready, can_encrypt, epoch, user_ids,
 own_leaf_index, encryption stats, pending transitions).
-Next: run `/radio diag` right after a fresh `/radio on`; compare
+Next: run `/stream diag` right after a fresh `/stream on`; compare
 davey 0.1.7 vs 0.2.0 (pin in Dockerfile); check if other members are in the
 channel (user_ids) - a lone bot may never get an active group.
 
@@ -152,7 +152,7 @@ unpinned `davey`; a rebuild after 2026-11-01 pulled 0.2.0.
 FIX: Dockerfile pins `davey>=0.1.7,<0.2` (0.1.7 has `ready`, no transition API,
 process_welcome readies the session). bot.py logs an ERROR at startup
 (`_check_davey_compat`) if davey>=0.2 is installed.
-Verify after rebuild: `/radio diag` -> dave_ready True, dave_can_encrypt True.
+Verify after rebuild: `/stream diag` -> dave_ready True, dave_can_encrypt True.
 Long-term: upgrade discord.py once a release supports davey 0.2 (check its
 release notes), then drop the pin. Lesson: pin all pip deps in the Dockerfile.
 Earlier hypotheses (capture pipeline, FIFO, volume, watchdog false-positives)
