@@ -78,3 +78,26 @@ more - it no longer describes the code.
 5. Add `CAPTURE_LOG_FILE`, `WATCHDOG_INTERVAL`, `WATCHDOG_MAX_RESTARTS`,
    `UNDERRUN_WARN_SECONDS` to `.env.example`/README (not done yet).
 6. capture.log grows unbounded (append only); add rotation if it matters.
+
+---
+
+## UPDATE (session 2, live-host findings from the user)
+Observed on the host (aarch64, Debian trixie ffmpeg 7.1.5, discord.py 2.7.1,
+davey 0.2.0, PyNaCl 1.6.2):
+- Test tone ALSO silent -> not SDR/mic related.
+- Spawned cmd is correct; ffmpeg alive; FIFO floods (287MB in 2s via cat,
+  ffmpeg has no -re); bot's FifoPCMReader is attached (fd 11 ro + fd 3 rw).
+- Voice handshake completes, no "playback ended" after the latest connect,
+  state.json volume_level = 1.0 (volume hypothesis REJECTED).
+- No dave/mls log lines at INFO (discord.py logs DAVE at DEBUG only).
+- Watchdog logged exit codes 0 and 251 around manual restarts; likely
+  races with deliberate restarts (possible false positives), unconfirmed.
+- Zombie [ffmpeg] <defunct> accumulate: bot is PID 1 and never reaps.
+  Fixed by `init: true` in docker-compose.yml.
+=> Bot-side path looks healthy; suspects now: DAVE/E2EE not ready (audio
+   encrypted/unsendable), UDP packets not being sent/received, or
+   Discord-side client mute/volume on the bot.
+Added: `/radio diag` (samples vc.sequence over 2s: expect ~100 packets;
+reports dave_can_encrypt, dave_version, playing, reader state) and
+LOG_LEVEL env (set DEBUG to see discord.py DAVE/voice debug logs).
+Next: run `/radio diag` while the tone plays, and LOG_LEVEL=DEBUG logs.
