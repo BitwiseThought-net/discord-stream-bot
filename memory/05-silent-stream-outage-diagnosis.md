@@ -135,3 +135,25 @@ own_leaf_index, encryption stats, pending transitions).
 Next: run `/radio diag` right after a fresh `/radio on`; compare
 davey 0.1.7 vs 0.2.0 (pin in Dockerfile); check if other members are in the
 channel (user_ids) - a lone bot may never get an active group.
+
+---
+
+## UPDATE 4 - ROOT CAUSE CONFIRMED (by source reading + host diag): davey 0.2.0 incompatibility
+Host diag: dave_status=active, epoch 22, 3 users, own_leaf=1, BUT ready=False,
+can_encrypt=False. davey 0.2.0 CHANGELOG (released 2026-11-01) - BREAKING:
+`process_commit()`/`process_welcome()` no longer update keys; caller must call
+`prepare_transition(id, protocol_version)` and then `execute_transition(id)`.
+discord.py 2.7.1 (gateway.py) only calls process_proposals/process_commit/
+process_welcome and never prepare/execute_transition (it tracks its own
+`dave_pending_transitions` dict), so `is_ready` is never set True, discord.py's
+`can_encrypt` stays False, `_get_voice_packet` sends UNENCRYPTED opus, Discord
+clients drop it. Silent, no errors. "Stopped working" = Dockerfile installed
+unpinned `davey`; a rebuild after 2026-11-01 pulled 0.2.0.
+FIX: Dockerfile pins `davey>=0.1.7,<0.2` (0.1.7 has `ready`, no transition API,
+process_welcome readies the session). bot.py logs an ERROR at startup
+(`_check_davey_compat`) if davey>=0.2 is installed.
+Verify after rebuild: `/radio diag` -> dave_ready True, dave_can_encrypt True.
+Long-term: upgrade discord.py once a release supports davey 0.2 (check its
+release notes), then drop the pin. Lesson: pin all pip deps in the Dockerfile.
+Earlier hypotheses (capture pipeline, FIFO, volume, watchdog false-positives)
+were rejected by host evidence; the diagnostics/watchdog stay as useful tooling.
