@@ -14,6 +14,7 @@ import uuid
 import logging
 from typing import Optional
 from datetime import datetime, timedelta
+from audio_source import AudioSource, SourceFactory
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -76,6 +77,15 @@ from discord.ext import commands
 #       anything else is just logged and optionally reported to a webhook
 #       for an admin to review. See "DEPENDENCY WHITELISTING & AUTO-INSTALL"
 #       below for details.
+#
+# CLASS-STYLE SOURCES (alternative to the module-level functions above)
+#   Instead of module-level functions, a file may define a subclass of
+#   audio_source.AudioSource and expose it as `SOURCE_CLASS = MySource`.
+#   It sets SOURCE_TYPE / DESCRIPTION and overrides only what it needs
+#   (discover(), build_command(), probe_signal(), ...); the rest comes from
+#   AudioSource's defaults. bot.py never inspects a plugin directly:
+#   audio_source.SourceFactory converts either style into an AudioSource,
+#   and bot.py only ever talks to that interface.
 # =========================================================================
 
 # =========================================================================
@@ -284,15 +294,29 @@ def load_source_modules():
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
 
-            source_type = getattr(module, "SOURCE_TYPE", None)
-            discover_fn = getattr(module, "discover", None)
-            build_command_fn = getattr(module, "build_command", None)
-            if not isinstance(source_type, str) or not source_type:
-                print(f"⚠️ [Source Loader] {filename} has no valid SOURCE_TYPE, skipping.")
+            source_class = SourceFactory.source_class(module)
+            if getattr(module, "SOURCE_CLASS", None) is not None and source_class is None:
+                print(f"⚠️ [Source Loader] {filename} has a SOURCE_CLASS that isn't an AudioSource subclass, skipping.")
                 continue
-            if not callable(discover_fn) or not callable(build_command_fn):
-                print(f"⚠️ [Source Loader] {filename} is missing discover()/build_command(), skipping.")
-                continue
+
+            if source_class is not None:
+                # Class-style plugin: SOURCE_TYPE comes from the class, and the
+                # base class supplies every default, so there is nothing else
+                # to check at load time.
+                source_type = source_class.SOURCE_TYPE
+                if not isinstance(source_type, str) or not source_type:
+                    print(f"⚠️ [Source Loader] {filename} has no valid SOURCE_TYPE, skipping.")
+                    continue
+            else:
+                source_type = getattr(module, "SOURCE_TYPE", None)
+                discover_fn = getattr(module, "discover", None)
+                build_command_fn = getattr(module, "build_command", None)
+                if not isinstance(source_type, str) or not source_type:
+                    print(f"⚠️ [Source Loader] {filename} has no valid SOURCE_TYPE, skipping.")
+                    continue
+                if not callable(discover_fn) or not callable(build_command_fn):
+                    print(f"⚠️ [Source Loader] {filename} is missing discover()/build_command(), skipping.")
+                    continue
 
             if source_type in modules:
                 print(f"⚠️ [Source Loader] Duplicate SOURCE_TYPE '{source_type}' in {filename}, keeping the first one loaded.")
@@ -324,8 +348,9 @@ def discover_hardware_profile(modules=None):
         modules = load_source_modules()
 
     for source_type, module in modules.items():
+        source = SourceFactory.wrap(module, source_type)
         try:
-            instances = module.discover() or []
+            instances = source.discover() or []
         except Exception as e:
             print(f"⚠️ [Discovery] Source '{source_type}' raised while discovering, skipping it: {e}")
             continue
@@ -334,7 +359,7 @@ def discover_hardware_profile(modules=None):
             entry = dict(instance)
             entry["type"] = source_type
             entry.setdefault("channels", "2")
-            entry.setdefault("description", getattr(module, "DESCRIPTION", source_type))
+            entry.setdefault("description", source.description)
             available_sources.append(entry)
 
     if not available_sources:
@@ -361,12 +386,12 @@ def scan_sources_for_signal(sources, modules=None):
     signal_map = {}
     for src in sources:
         module = modules.get(src.get("type"))
-        probe_fn = getattr(module, "probe_signal", None) if module else None
-        if not callable(probe_fn):
+        source = SourceFactory.wrap(module, src.get("type")) if module else None
+        if source is None or not source.has_probe():
             continue
         device = src.get("device", "")
         try:
-            signal_map[device] = probe_fn(src)
+            signal_map[device] = source.probe_signal(src)
         except Exception as e:
             signal_map[device] = ("error", f"probe_signal raised: {e}")
     return signal_map
@@ -440,7 +465,7 @@ def collect_required_packages(modules):
     affect any other source."""
     requested = {}
     for source_type, module in modules.items():
-        declared = getattr(module, "REQUIRED_PACKAGES", [])
+        declared = SourceFactory.wrap(module, source_type).required_packages
         if not isinstance(declared, (list, tuple)):
             print(f"⚠️ [Dependency Guard] Source '{source_type}' has a malformed REQUIRED_PACKAGES (not a list), ignoring it.")
             continue
@@ -716,7 +741,7 @@ def spawn_hardware_capture_stream(active_source):
             print(f"⚠️ [Pipeline Lock] Source '{s_type}' is no longer available (file removed or failed to load). Falling back to the built-in tone.")
         else:
             try:
-                compiled_pipeline = module.build_command(
+                compiled_pipeline = SourceFactory.wrap(module, s_type).build_command(
                     active_source, frequency=CURRENT_TUNED_CHANNEL, fifo_pipe=FIFO_PIPE
                 )
             except Exception as e:
@@ -1199,7 +1224,11 @@ def _discover_probeable_sources_sync():
     source file from disk separately."""
     modules = load_source_modules()
     sources = discover_hardware_profile(modules=modules)
-    probeable_sources = [s for s in sources if callable(getattr(modules.get(s.get("type")), "probe_signal", None))]
+    probeable_sources = [
+        s for s in sources
+        if modules.get(s.get("type")) is not None
+        and SourceFactory.wrap(modules[s["type"]], s.get("type")).has_probe()
+    ]
     return modules, probeable_sources
 
 def _find_live_source_sync(probeable_sources, modules):
@@ -1210,7 +1239,7 @@ def _find_live_source_sync(probeable_sources, modules):
     probe_errors = []
     for src in probeable_sources:
         try:
-            status, detail = modules[src["type"]].probe_signal(src)
+            status, detail = SourceFactory.wrap(modules[src["type"]], src["type"]).probe_signal(src)
         except Exception as e:
             status, detail = ("error", f"probe_signal raised: {e}")
         if status == "signal":
@@ -1556,11 +1585,11 @@ async def handle_channel_scan_request(interaction: discord.Interaction, frequenc
     current_source_type = get_current_source_type()
     modules = load_source_modules()
     active_module = modules.get(current_source_type)
+    active_source = SourceFactory.wrap(active_module, current_source_type) if active_module else None
 
-    supported_actions = getattr(active_module, "SUPPORTED_ACTIONS", []) if active_module else []
-    scan_fn = getattr(active_module, "scan_range", None) if active_module else None
-    if "scan_range" not in supported_actions or not callable(scan_fn):
-        active_description = getattr(active_module, "DESCRIPTION", current_source_type)
+    scan_fn = active_source.get_action("scan_range") if active_source else None
+    active_description = active_source.description if active_source else current_source_type
+    if scan_fn is None:
         await interaction.response.send_message(
             f"❌ The active source (**{active_description}**) doesn't support frequency scanning. "
             f"Switch to an SDR source with `/stream input` first.",
@@ -1569,17 +1598,18 @@ async def handle_channel_scan_request(interaction: discord.Interaction, frequenc
         return
 
     try:
+        policy = active_source.scan_policy()
         scan_range_hz = parse_scan_range(
             frequency_arg,
-            default_start_mhz=getattr(active_module, "SCAN_DEFAULT_START_MHZ", 88.0),
-            default_end_mhz=getattr(active_module, "SCAN_DEFAULT_END_MHZ", 108.0),
-            max_span_mhz=getattr(active_module, "SCAN_MAX_SPAN_MHZ", 60.0),
+            default_start_mhz=policy.start_mhz,
+            default_end_mhz=policy.end_mhz,
+            max_span_mhz=policy.max_span_mhz,
         )
     except ValueError as e:
         await interaction.response.send_message(f"⚠️ {e}", ephemeral=True)
         return
 
-    await execute_channel_scan(interaction, scan_range_hz, scan_fn, active_description=getattr(active_module, "DESCRIPTION", current_source_type))
+    await execute_channel_scan(interaction, scan_range_hz, scan_fn, active_description=active_description)
 
 
 async def execute_channel_scan(interaction: discord.Interaction, scan_range, scan_fn, active_description: str):
