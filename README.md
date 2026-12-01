@@ -36,8 +36,17 @@ discord-stream-bot/
 ├── docker-compose.yml
 ├── Dockerfile
 ├── bot.py
+├── audio_source.py
 └── setup.sh
 ```
+
+### Writing a source plugin
+Every file in `sources/` is an audio source. Two styles are supported, and both are turned into the same `AudioSource` interface (see `audio_source.py`) by `SourceFactory`:
+
+* **Module style** (what the bundled sources use): a flat file defining `SOURCE_TYPE`, `DESCRIPTION`, `discover()` and `build_command()`, plus optional `probe_signal()`, `REQUIRED_PACKAGES`, `SUPPORTED_ACTIONS` and `SCAN_*` constants.
+* **Class style**: subclass `AudioSource`, override only what you need (at minimum `SOURCE_TYPE`, `discover()` and `build_command()`), and expose it with `SOURCE_CLASS = MySource`. Anything you don't override uses the defaults.
+
+Either way, `bot.py` launches the pipeline itself, so every source gets the same stderr capture (`capture.log`), watchdog and teardown.
 
 ---
 
