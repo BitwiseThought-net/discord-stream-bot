@@ -1,0 +1,68 @@
+# Alert rules for the stream bot. They show up under Alerts in the Prometheus UI
+# (http://127.0.0.1:9090/alerts) and as alert state in Grafana. Nothing is sent
+# anywhere: no Alertmanager is bundled, so these are for visibility. Wire up
+# Alertmanager (or recreate them as Grafana alert rules) if you want
+# notifications.
+groups:
+  - name: streambot
+    rules:
+      - alert: StreamBotDown
+        expr: up{job="streambot"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "Stream bot metrics endpoint is unreachable"
+          description: "Prometheus hasn't been able to scrape the bot for 2 minutes: the container is down, crashed, or METRICS_ENABLED/METRICS_PORT changed."
+
+      - alert: StreamPipelineDead
+        expr: streambot_pipeline_expected_running == 1 and streambot_pipeline_alive == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Capture pipeline should be running but isn't"
+          description: "The watchdog normally restarts it; if this persists the restart limit was probably hit. Check capture.log and run /stream restart."
+
+      - alert: StreamSilent
+        expr: streambot_fifo_silence_seconds > 30 and streambot_pipeline_expected_running == 1
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "No audio has reached the stream for over 30 seconds"
+          description: "The pipeline is up but the FIFO is empty: dead source, wrong device, or an SDR with nothing tuned."
+
+      - alert: StreamDaveNotEncrypting
+        expr: streambot_voice_dave_protocol_version > 0 and streambot_voice_dave_can_encrypt == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "DAVE E2EE session not ready in {{ $labels.guild }}"
+          description: "Audio is being sent unencrypted and Discord clients will drop it, so listeners hear nothing. Usually a davey / discord.py version mismatch; see the Dockerfile note."
+
+      - alert: StreamVoiceNotPlaying
+        expr: streambot_voice_connected == 1 and streambot_voice_playing == 0 and on() streambot_pipeline_expected_running == 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Connected to voice in {{ $labels.guild }} but not playing"
+          description: "Try /stream restart."
+
+      - alert: StreamWatchdogRestartLoop
+        expr: increase(streambot_watchdog_restarts_total[10m]) >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: "Watchdog restarted the capture pipeline 3+ times in 10 minutes"
+          description: "The source is crashing repeatedly. Check capture.log."
+
+      - alert: StreamWatchdogGaveUp
+        expr: increase(streambot_watchdog_giveups_total[15m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Watchdog stopped retrying the capture pipeline"
+          description: "The stream is down until someone runs /stream restart."
+
+      - alert: StreamFallbackToneUsed
+        expr: increase(streambot_pipeline_fallback_total[10m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "The built-in fallback tone was used ({{ $labels.reason }})"
+          description: "The chosen source couldn't supply a pipeline, so listeners are hearing the test tone instead."

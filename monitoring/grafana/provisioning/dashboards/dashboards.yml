@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: streambot
+    folder: Stream Bot
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true       # edit in the UI freely; edits are lost if the JSON file changes
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards

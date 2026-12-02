@@ -1,0 +1,82 @@
+# Unit tests for alerts.yml. Run from the repo root with:
+#   promtool test rules monitoring/prometheus/alerts.test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  - interval: 15s
+    name: bot down for 2 minutes
+    input_series:
+      - series: 'up{job="streambot"}'
+        values: '1 1 0x12'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StreamBotDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: StreamBotDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: streambot}
+            exp_annotations:
+              summary: "Stream bot metrics endpoint is unreachable"
+              description: "Prometheus hasn't been able to scrape the bot for 2 minutes: the container is down, crashed, or METRICS_ENABLED/METRICS_PORT changed."
+
+  - interval: 15s
+    name: dead pipeline only alerts while streaming is expected
+    input_series:
+      - series: 'streambot_pipeline_expected_running'
+        values: '0x8 1x12'
+      - series: 'streambot_pipeline_alive'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StreamPipelineDead
+        exp_alerts: []          # idle and not alive is normal
+      - eval_time: 4m
+        alertname: StreamPipelineDead
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "Capture pipeline should be running but isn't"
+              description: "The watchdog normally restarts it; if this persists the restart limit was probably hit. Check capture.log and run /stream restart."
+
+  - interval: 15s
+    name: DAVE negotiated but not ready
+    input_series:
+      - series: 'streambot_voice_dave_protocol_version{guild_id="7",guild="Home"}'
+        values: '1x12'
+      - series: 'streambot_voice_dave_can_encrypt{guild_id="7",guild="Home"}'
+        values: '0x12'
+      - series: 'streambot_voice_dave_protocol_version{guild_id="8",guild="Other"}'
+        values: '1x12'
+      - series: 'streambot_voice_dave_can_encrypt{guild_id="8",guild="Other"}'
+        values: '1x12'      # healthy guild must not alert
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: StreamDaveNotEncrypting
+        exp_alerts:
+          - exp_labels: {severity: critical, guild_id: "7", guild: Home}
+            exp_annotations:
+              summary: "DAVE E2EE session not ready in Home"
+              description: "Audio is being sent unencrypted and Discord clients will drop it, so listeners hear nothing. Usually a davey / discord.py version mismatch; see the Dockerfile note."
+
+  - interval: 15s
+    name: silence alert needs an expected stream
+    input_series:
+      - series: 'streambot_fifo_silence_seconds'
+        values: '60x12'
+      - series: 'streambot_pipeline_expected_running'
+        values: '0x6 1x6'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StreamSilent
+        exp_alerts: []
+      - eval_time: 2m45s
+        alertname: StreamSilent
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "No audio has reached the stream for over 30 seconds"
+              description: "The pipeline is up but the FIFO is empty: dead source, wrong device, or an SDR with nothing tuned."

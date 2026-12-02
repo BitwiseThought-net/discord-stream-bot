@@ -17,6 +17,7 @@ A lightweight, containerized Discord bot built for Linux environments (including
 * 🔍 **Automated Hardware Discovery:** The bot scans hardware capabilities on startup to automatically determine correct ALSA card assignments and mono/stereo channel capability mappings.
 * 🎵 **On-the-Fly Volume Control:** Allows users to slide audio volume constraints smoothly between 0% and 100% at runtime natively in Discord.
 * 💤 **Sleep & Wake Timers:** Features flexible absolute (e.g., `3:34pm`) and relative (e.g., `45m`, `1.5h`) duration arguments to handle automated connection and disconnection rules.
+* 📈 **Metrics & Dashboards:** Exposes Prometheus metrics (audio health, voice/DAVE state, watchdog restarts, command timings) and ships an optional Prometheus + Grafana stack with a ready-made dashboard and alert rules.
 * 💾 **Persistent Crash Recovery Engine:** Tracks streaming coordinates securely via a read-write volume mounting layer so the bot can automatically resume its previous voice broadcast channel location on boot.
 
 ---
@@ -37,6 +38,8 @@ discord-stream-bot/
 ├── Dockerfile
 ├── bot.py
 ├── audio_source.py
+├── metrics.py
+├── monitoring/          # optional Prometheus + Grafana stack
 └── setup.sh
 ```
 
@@ -110,6 +113,58 @@ The `RECOVERY_MODE` variable manages how the bot responds when the container eng
   ```bash
   docker compose restart
   ```
+
+---
+
+## Monitoring (Prometheus & Grafana)
+
+The bot exposes Prometheus metrics at `http://127.0.0.1:9108/metrics` (read-only, localhost-only by default; see `METRICS_*` in `.env.example`). A ready-made Prometheus + Grafana stack is included but **optional**: a normal `docker compose up -d --build` does not start it.
+
+```bash
+docker compose --profile monitoring up -d
+```
+
+Then open Grafana at <http://127.0.0.1:3000> (login `admin` / `admin` unless you set `GRAFANA_ADMIN_PASSWORD` in `.env` before the first start; change it in the Grafana UI afterwards, since Grafana only reads that variable when it first creates its database). The **Stream Bot** dashboard is already provisioned. Prometheus itself is at <http://127.0.0.1:9090>, where the alert rules show up under *Alerts*. To start the stack with every `docker compose up`, put `COMPOSE_PROFILES=monitoring` in `.env`.
+
+Everything binds to localhost. To view Grafana from another machine set `GRAFANA_BIND=0.0.0.0` **and** a real `GRAFANA_ADMIN_PASSWORD`, or use an SSH tunnel (`ssh -L 3000:127.0.0.1:3000 you@host`).
+
+### What you can see
+| Dashboard section | Answers |
+|---|---|
+| Right now | Is the bot up, on air, and is the pipeline healthy? Which source, volume and frequency? |
+| Audio health | Is real audio reaching Discord, or is the source delivering silence? (frames/s by kind, silence ratio, continuous silence) |
+| Voice connection | Voice and gateway latency, voice state per server, and DAVE E2EE readiness (a DAVE session that never becomes ready means listeners hear nothing) |
+| Pipeline reliability | Spawns, unexpected exits, watchdog restarts/give-ups, fallback-tone events, FIFO underruns |
+| Commands | Slash command rate, errors and p95 latency |
+| Process | CPU, memory, open file descriptors |
+
+### Metric reference
+All bot metrics are prefixed `streambot_`; standard `process_*` and `python_*` metrics are included too.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `pipeline_expected_running`, `pipeline_alive` | gauge | Whether a pipeline should be running / is actually alive |
+| `active_source_info{source_type,device}` | gauge | The streaming source (only present while streaming) |
+| `volume_ratio`, `tuned_frequency_hertz` | gauge | Current volume (1.0 = 100%) and tuned channel |
+| `fifo_frames_total{kind}` | counter | 20ms frames sent: `audio`, `padded` (partly silence), `silence` |
+| `fifo_silence_seconds`, `fifo_underrun_frames` | gauge | How long the source has been continuously silent |
+| `voice_connected/playing/paused{guild_id,guild}` | gauge | Per-server voice state |
+| `voice_latency_seconds`, `gateway_latency_seconds` | gauge | Discord latencies |
+| `voice_dave_protocol_version`, `voice_dave_can_encrypt` | gauge | DAVE E2EE state per server |
+| `pipeline_spawns_total`, `pipeline_unexpected_exits_total` | counter | Pipeline launches and crashes, by `source_type` |
+| `pipeline_fallback_total{reason}` | counter | Built-in tone used because a source failed (`source_unavailable`, `build_failed`, `empty_command`) |
+| `watchdog_restarts_total`, `watchdog_giveups_total`, `watchdog_restart_streak` | counter / gauge | Watchdog activity |
+| `commands_total{command,outcome}`, `command_duration_seconds{command}` | counter / histogram | Slash command results and timing |
+| `sources_available{source_type}`, `source_discoveries_total` | gauge / counter | Last hardware scan |
+| `sleep_timers_active`, `wake_timers_active` | gauge | Pending timers |
+
+### Alerts
+`monitoring/prometheus/alerts.yml` defines rules for the bot being down, a dead pipeline, prolonged silence, DAVE not encrypting, voice connected but not playing, watchdog restart loops/give-up, and fallback-tone use. They are **visibility only**: no Alertmanager is bundled, so nothing is sent anywhere. Check the rules with `promtool test rules monitoring/prometheus/alerts.test.yml`.
+
+### Notes
+* Metrics are optional and can never stop the bot: if `prometheus-client` is missing or the port is taken, the bot logs a warning and carries on. Set `METRICS_ENABLED=0` to turn the endpoint off.
+* Prometheus keeps 30 days of data by default (`PROMETHEUS_RETENTION`). Data lives in the `discord_bot_prometheus_data` and `discord_bot_grafana_data` volumes; `docker compose down` keeps them, `docker compose down -v` deletes them.
+* If you change `METRICS_PORT`, update the target in `monitoring/prometheus/prometheus.yml`.
 
 ---
 
