@@ -15,6 +15,7 @@ import logging
 from typing import Optional
 from datetime import datetime, timedelta
 from audio_source import AudioSource, SourceFactory
+import metrics
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -129,6 +130,11 @@ WATCHDOG_MAX_RESTARTS = int(os.getenv('WATCHDOG_MAX_RESTARTS', '5'))    # consec
 UNDERRUN_WARN_SECONDS = float(os.getenv('UNDERRUN_WARN_SECONDS', '5'))  # log if the FIFO yields only silence this long
 DAVE_AUTO_REINIT = os.getenv('DAVE_AUTO_REINIT', '0') == '1'  # experimental; reinit can discard a valid session
 DAVE_STUCK_SECONDS = float(os.getenv('DAVE_STUCK_SECONDS', '15'))
+# Prometheus metrics endpoint (see metrics.py). Bound to localhost by default; the
+# bundled Prometheus container runs on the host network and scrapes it there.
+METRICS_ENABLED = os.getenv('METRICS_ENABLED', '1') == '1'
+METRICS_ADDR = os.getenv('METRICS_ADDR', '127.0.0.1')
+METRICS_PORT = int(os.getenv('METRICS_PORT', '9108'))
 log = logging.getLogger("streambot")
 
 CURRENT_TUNED_CHANNEL = "94.9M"
@@ -190,12 +196,102 @@ class StreamBotClient(discord.Client):
 
     async def setup_hook(self):
         _check_davey_compat()
+        _install_metrics()
         self.tree.add_command(radio_group)
         await self.tree.sync()
         self.watchdog_task = asyncio.create_task(pipeline_watchdog())
 
 bot = StreamBotClient()
 radio_group = app_commands.Group(name=COMMAND_NAME, description="Audio hardware and SDR streaming matrix controls")
+
+# =========================================================================
+# METRICS GLUE (see metrics.py)
+# =========================================================================
+def _metrics_command_name(command) -> str:
+    """'stream on' -> 'on' (the group prefix is the same for every command,
+    and COMMAND_BASE is configurable, so it's noise as a label)."""
+    name = getattr(command, "qualified_name", None) or "unknown"
+    prefix = COMMAND_NAME + " "
+    return name[len(prefix):] if name.startswith(prefix) else name
+
+def _metrics_voice_snapshot(vc) -> dict:
+    guild = getattr(vc, "guild", None)
+    conn = getattr(vc, "_connection", None)
+    latency = getattr(vc, "latency", None)
+    can_encrypt = getattr(conn, "can_encrypt", None)
+    return {
+        "guild_id": getattr(guild, "id", ""),
+        "guild": getattr(guild, "name", ""),
+        "connected": 1 if vc.is_connected() else 0,
+        "playing": 1 if vc.is_playing() else 0,
+        "paused": 1 if vc.is_paused() else 0,
+        "latency": latency if isinstance(latency, (int, float)) else None,
+        "dave_version": getattr(conn, "dave_protocol_version", None),
+        "dave_can_encrypt": None if can_encrypt is None else (1 if can_encrypt else 0),
+    }
+
+def _metrics_snapshot() -> dict:
+    """Point-in-time view of the bot for the scrape-time gauges. Runs on the
+    metrics HTTP thread, so it only reads simple attributes -- no awaiting, no
+    locks, no side effects."""
+    proc = bot.hardware_process
+    reader = bot.fifo_reader
+    src = bot.last_active_source if bot.expected_pipeline_running else None
+    voice = []
+    for vc in list(bot.voice_clients):
+        try:
+            voice.append(_metrics_voice_snapshot(vc))
+        except Exception:
+            continue
+    return {
+        "command_base": COMMAND_NAME,
+        "ready": bot.is_ready(),
+        "guilds": len(bot.guilds),
+        "gateway_latency": bot.latency if bot.is_ready() else None,
+        "volume": CURRENT_VOLUME_LEVEL,
+        "tuned_hz": metrics.parse_frequency_hz(CURRENT_TUNED_CHANNEL),
+        "expected_running": bot.expected_pipeline_running,
+        "pipeline_alive": bool(proc is not None and proc.poll() is None),
+        "watchdog_restart_streak": bot.watchdog_restarts,
+        "sleep_timers": len(bot.sleep_tasks),
+        "wake_timers": len(bot.wake_tasks),
+        "active_source": {"source_type": src.get("type", ""), "device": src.get("device", "")} if src else None,
+        "fifo": {
+            "open": bool(reader is not None and not reader.closed),
+            "underrun_frames": getattr(reader, "underrun_frames", None) if reader is not None else None,
+        },
+        "voice": voice,
+    }
+
+async def _metrics_interaction_check(interaction: discord.Interaction) -> bool:
+    interaction.extras["metrics_started"] = time.monotonic()
+    return True
+
+def _metrics_elapsed(interaction):
+    started = interaction.extras.get("metrics_started")
+    return None if started is None else time.monotonic() - started
+
+@bot.event
+async def on_app_command_completion(interaction: discord.Interaction, command):
+    metrics.command_finished(_metrics_command_name(command), "success", _metrics_elapsed(interaction))
+
+_default_tree_on_error = bot.tree.on_error
+
+async def _metrics_tree_on_error(interaction: discord.Interaction, error):
+    metrics.command_finished(_metrics_command_name(interaction.command), "error", _metrics_elapsed(interaction))
+    await _default_tree_on_error(interaction, error)
+
+bot.tree.interaction_check = _metrics_interaction_check
+bot.tree.on_error = _metrics_tree_on_error
+
+def _install_metrics():
+    """Registers the state collector and starts the /metrics endpoint. Safe to
+    call when disabled or when prometheus_client / the port is unavailable."""
+    if not METRICS_ENABLED:
+        log.info("Metrics endpoint disabled (METRICS_ENABLED=0)")
+        return
+    metrics.install(_metrics_snapshot)
+    metrics.start_server(METRICS_PORT, METRICS_ADDR)
 
 # =========================================================================
 # 2. PERSISTENT LOCAL FILE STATE WRAPPERS
@@ -364,6 +460,11 @@ def discover_hardware_profile(modules=None):
 
     if not available_sources:
         available_sources.append(dict(BUILTIN_FALLBACK_SOURCE))
+
+    per_type = {}
+    for entry in available_sources:
+        per_type[entry["type"]] = per_type.get(entry["type"], 0) + 1
+    metrics.sources_discovered(per_type)
 
     try:
         os.makedirs(os.path.dirname(SOURCES_CACHE_FILE), exist_ok=True)
@@ -623,11 +724,13 @@ class FifoPCMReader:
                 buf.extend(chunk)
         if self._closed and not buf:
             return b""  # real end-of-stream: tells PCMAudio/AudioPlayer to stop
+        metrics.fifo_frame("silence" if not buf else ("audio" if len(buf) >= n else "padded"))
         if not buf:
             self.underrun_frames += 1
             if (not self.underrun_warned
                     and self.underrun_frames * 0.02 >= UNDERRUN_WARN_SECONDS):
                 self.underrun_warned = True
+                metrics.fifo_underrun_warning()
                 log.warning("FIFO has produced only silence for %.0fs - the capture pipeline "
                             "is not writing audio (see %s)", UNDERRUN_WARN_SECONDS, CAPTURE_LOG_FILE)
         else:
@@ -734,10 +837,12 @@ def spawn_hardware_capture_stream(active_source):
     stop_active_hardware_process()
 
     compiled_pipeline = None
+    fallback_reason = None
     if s_type != BUILTIN_FALLBACK_TYPE:
         modules = load_source_modules()
         module = modules.get(s_type)
         if module is None:
+            fallback_reason = "source_unavailable"
             print(f"⚠️ [Pipeline Lock] Source '{s_type}' is no longer available (file removed or failed to load). Falling back to the built-in tone.")
         else:
             try:
@@ -745,10 +850,13 @@ def spawn_hardware_capture_stream(active_source):
                     active_source, frequency=CURRENT_TUNED_CHANNEL, fifo_pipe=FIFO_PIPE
                 )
             except Exception as e:
+                fallback_reason = "build_failed"
                 print(f"⚠️ [Pipeline Lock] Source '{s_type}' raised while building its pipeline, falling back to the built-in tone: {e}")
 
     if not compiled_pipeline:
         compiled_pipeline = _builtin_fallback_command(FIFO_PIPE)
+        if s_type != BUILTIN_FALLBACK_TYPE:
+            metrics.pipeline_fallback(fallback_reason or "empty_command")
 
     # stderr goes to CAPTURE_LOG_FILE instead of DEVNULL: a dead rtl_fm/sox/
     # ffmpeg stage used to be completely invisible, because the FIFO reader
@@ -771,6 +879,7 @@ def spawn_hardware_capture_stream(active_source):
     if err_target is not subprocess.DEVNULL:
         err_target.close()  # child has its own dup of the fd
     bot.expected_pipeline_running = True
+    metrics.pipeline_spawned(s_type)
 
 
 def _capture_log_tail(lines: int = 15) -> str:
@@ -794,13 +903,16 @@ async def pipeline_watchdog():
             if bot.expected_pipeline_running and proc is not None and proc.poll() is not None:
                 log.error("Capture pipeline exited unexpectedly (code %s). Last stderr:\n%s",
                           proc.returncode, _capture_log_tail())
+                metrics.pipeline_unexpected_exit((bot.last_active_source or {}).get("type"))
                 if bot.last_active_source and bot.watchdog_restarts < WATCHDOG_MAX_RESTARTS:
                     bot.watchdog_restarts += 1
+                    metrics.watchdog_restart()
                     log.warning("Watchdog restarting pipeline (attempt %d/%d)",
                                 bot.watchdog_restarts, WATCHDOG_MAX_RESTARTS)
                     await asyncio.to_thread(spawn_hardware_capture_stream, bot.last_active_source)
                 else:
                     bot.expected_pipeline_running = False
+                    metrics.watchdog_giveup()
                     log.error("Watchdog giving up on capture pipeline.")
             elif bot.expected_pipeline_running and proc is not None:
                 bot.watchdog_restarts = 0
@@ -812,6 +924,7 @@ async def pipeline_watchdog():
                     if time.monotonic() - since >= DAVE_STUCK_SECONDS and vc.guild.id not in bot.dave_reinit_tried:
                         log.error("DAVE stuck; session state: %s", _dave_session_diag(conn))
                         bot.dave_reinit_tried.add(vc.guild.id)
+                        metrics.dave_stuck()
                         log.error("DAVE E2EE session not ready %.0fs after connect (protocol v%s): audio is being "
                                   "sent UNENCRYPTED and Discord clients will drop it. Re-initializing the DAVE "
                                   "session once if DAVE_AUTO_REINIT=1. Set LOG_LEVEL=DEBUG for MLS details; consider changing the "

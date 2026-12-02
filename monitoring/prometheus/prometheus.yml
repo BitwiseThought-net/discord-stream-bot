@@ -1,0 +1,20 @@
+# Prometheus config for the bundled monitoring stack (docker compose --profile monitoring).
+#
+# Everything runs on the host network, so the bot's /metrics endpoint is simply
+# localhost. If you change METRICS_PORT in .env, change the target below to match.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: streambot
+    static_configs:
+      - targets: ["127.0.0.1:9108"]
+
+  # Prometheus' own health (TSDB size, scrape durations, rule evaluation).
+  - job_name: prometheus
+    static_configs:
+      - targets: ["127.0.0.1:9090"]

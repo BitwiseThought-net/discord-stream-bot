@@ -12,6 +12,11 @@ services:
       - RECOVERY_MODE=${RECOVERY_MODE:-resume}
       - DEPENDENCY_WEBHOOK_URL=${DEPENDENCY_WEBHOOK_URL:-}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      # /metrics endpoint for Prometheus (see README "Monitoring"). The bot is on the
+      # host network, so this binds on the host itself; localhost-only by default.
+      - METRICS_ENABLED=${METRICS_ENABLED:-1}
+      - METRICS_ADDR=${METRICS_ADDR:-127.0.0.1}
+      - METRICS_PORT=${METRICS_PORT:-9108}
     volumes:
       - discord_bot_data:/data
       - ./sources:/sources:ro
@@ -19,6 +24,60 @@ services:
       - "/dev/bus/usb:/dev/bus/usb"
       - "/dev/snd:/dev/snd"
 
+  # ---------------------------------------------------------------------
+  # Optional monitoring stack. Not started by a plain `docker compose up`;
+  # enable with:   docker compose --profile monitoring up -d
+  # (or put COMPOSE_PROFILES=monitoring in .env). Both run on the host
+  # network like the bot, so Prometheus scrapes the bot's localhost-only
+  # /metrics endpoint directly. Everything listens on 127.0.0.1 only; to
+  # reach Grafana from another machine set GRAFANA_BIND (and a real
+  # GRAFANA_ADMIN_PASSWORD) in .env, or use an SSH tunnel.
+  # ---------------------------------------------------------------------
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v3.13.5   # LTS line (supported through 2027-07)
+    container_name: discord_bot_prometheus
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-30d}
+      - --web.listen-address=127.0.0.1:9090
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+
+  grafana:
+    profiles: ["monitoring"]
+    image: grafana/grafana:12.4.13
+    container_name: discord_bot_grafana
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - prometheus
+    environment:
+      - GF_SERVER_HTTP_ADDR=${GRAFANA_BIND:-127.0.0.1}
+      - GF_SERVER_HTTP_PORT=${GRAFANA_PORT:-3000}
+      # Default login is admin / admin. Set GRAFANA_ADMIN_PASSWORD in .env to choose
+      # a real one -- do that before exposing Grafana beyond localhost. Note that
+      # Grafana only reads this when it first creates its database; to change the
+      # password later, use the Grafana UI (or delete the grafana volume to start over).
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/dashboards/streambot.json
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+
 volumes:
   discord_bot_data:
     name: discord_bot_data
+  prometheus_data:
+    name: discord_bot_prometheus_data
+  grafana_data:
+    name: discord_bot_grafana_data

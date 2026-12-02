@@ -32,7 +32,7 @@ WORKDIR /app
 # which discord.py 2.7.1 never calls -> DAVE session never 'ready' -> audio sent unencrypted
 # and silently dropped by Discord clients. See memory/05-silent-stream-outage-diagnosis.md.
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir discord.py PyNaCl "davey>=0.1.7,<0.2" pytest pytest-cov numpy
+    pip install --no-cache-dir discord.py PyNaCl "davey>=0.1.7,<0.2" prometheus-client pytest pytest-cov numpy
 
 # Copy the application repository files into the image workspace layer
 COPY . .
