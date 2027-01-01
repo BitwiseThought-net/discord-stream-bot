@@ -64,12 +64,14 @@ else
             sudo dnf install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
             sudo systemctl start docker
             sudo systemctl enable docker
+            sudo systemctl enable docker --now docker
             ;;
         arch|manjaro)
             sudo pacman -Syu --noconfirm
             sudo pacman -S --noconfirm alsa-utils sox rtl-sdr docker docker-compose
             sudo systemctl start docker
             sudo systemctl enable docker
+            sudo systemctl enable docker --now docker
             ;;
         *)
             echo "❌ Linux distribution '$OS_ID' could not be automatically configured."
